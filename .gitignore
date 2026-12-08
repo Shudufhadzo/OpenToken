@@ -1,0 +1,11 @@
+/node_modules/
+/dist/
+/.harness/
+/.open-token/
+/.codex/
+/.env
+/.env.*
+*.vsix
+*.log
+/tray/bin/
+/tray/obj/

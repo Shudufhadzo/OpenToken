@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>OpenToken</RootNamespace>
+    <AssemblyName>OpenToken</AssemblyName>
+    <Version>0.6.0</Version>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../dist/tray-assets/OpenToken.ico</ApplicationIcon>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <None Include="../dist/tray-assets/OpenToken.ico" Link="OpenToken.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../dist/tray-assets/OpenToken.png" Link="OpenToken.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../dist/tray-assets/collector.mjs" Link="collector.mjs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- The unpackaged WinUI publish target can omit the app's own XAML resources. -->
+  <Target Name="PublishAppXamlResources" AfterTargets="Publish">
+    <ItemGroup>
+      <AppXamlResources Include="$(TargetDir)$(AssemblyName).pri;$(TargetDir)App.xbf;$(TargetDir)MainWindow.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="@(AppXamlResources)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

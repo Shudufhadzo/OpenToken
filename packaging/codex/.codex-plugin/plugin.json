@@ -1,0 +1,14 @@
+{
+  "name": "open-token",
+  "version": "0.1.0",
+  "description": "See how many tokens your coding tasks use and link them to GitHub work.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "OpenToken",
+    "shortDescription": "AI coding usage and GitHub activity",
+    "longDescription": "See tokens and estimated costs, review completed tasks, and follow work on GitHub.",
+    "category": "Productivity",
+    "developerName": "OpenToken",
+    "brandColor": "#1c4034"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "open-token",
+  "displayName": "OpenToken",
+  "description": "See AI coding usage, estimated costs, and GitHub activity in your editor sidebar.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/Shudufhadzo/OpenToken.git" },
+  "publisher": "opentoken-local",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.cjs",
+  "files": ["dashboard.html", "extension.cjs", "symbol.svg", "LICENSE", "THIRD-PARTY-FONTS.txt"],
+  "extensionKind": ["ui"],
+  "categories": ["Other"],
+  "activationEvents": ["onView:open-token.dashboard", "onCommand:open-token.complete"],
+  "contributes": {
+    "viewsContainers": { "activitybar": [{ "id": "open-token", "title": "OpenToken", "icon": "symbol.svg" }] },
+    "views": { "open-token": [{ "type": "webview", "id": "open-token.dashboard", "name": "Usage and GitHub activity" }] },
+    "commands": [{ "command": "open-token.complete", "title": "OpenToken: Record Completed Task" }]
+  }
+}

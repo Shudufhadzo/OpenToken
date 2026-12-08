@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenToken</title>
+  <!-- style -->
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail" aria-label="OpenToken">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>OpenToken</span></div>
+      <nav aria-label="Dashboard">
+        <button type="button" data-page="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>Overview</button>
+        <button type="button" data-page="tasks"><span class="nav-icon" aria-hidden="true">☷</span>Tasks</button>
+        <button type="button" data-page="engineers"><span class="nav-icon" aria-hidden="true">♙</span>Engineers</button>
+        <button type="button" data-page="sources"><span class="nav-icon" aria-hidden="true">⛓</span>Sources</button>
+      </nav>
+      <div class="rail-footer"><span class="local-dot"></span>Local workspace</div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <span class="crumb"><span>Workspace</span><span aria-hidden="true">/</span><strong id="crumb">Overview</strong></span>
+        <div class="toolbar">
+          <button type="button" class="refresh" id="refresh" aria-label="Refresh data" title="Refresh data">↻</button>
+        </div>
+      </header>
+      <main id="main">
+        <div class="heading">
+          <div><h1 id="title">Usage overview</h1><p id="subtitle">See tokens, estimated costs, and completed tasks.</p></div>
+          <div class="period" aria-label="Date range">
+            <button type="button" data-days="7" aria-pressed="true">7 days</button>
+            <button type="button" data-days="30" aria-pressed="false">30 days</button>
+            <button type="button" data-days="90" aria-pressed="false">90 days</button>
+          </div>
+        </div>
+        <div class="filters" id="filters" hidden>
+          <span class="date-range" id="date-range"></span>
+          <div><label class="sr-only" for="repo">Repository</label><select id="repo"><option value="">All repositories</option></select></div>
+          <div><label class="sr-only" for="source">Source</label><select id="source"><option value="">All sources</option></select></div>
+        </div>
+        <p id="notice" class="notice" role="status">Loading OpenToken…</p>
+        <div id="content"></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <form id="review-form">
+      <h1 id="review-title">Review task</h1>
+      <p id="review-summary"></p>
+      <label>Task name<input name="title" maxlength="180" autofocus></label>
+      <label>Task review<select name="category"><option value="unreviewed">Unreviewed</option><option value="useful">Useful</option><option value="waste">Marked waste</option></select></label>
+      <label>Link a pull request<select name="prId"></select></label>
+      <p id="suggestion"></p>
+      <p id="review-error" role="status"></p>
+      <div class="dialog-actions"><button type="submit" formmethod="dialog" class="secondary">Cancel</button><button type="submit" class="primary">Save review</button></div>
+    </form>
+  </dialog>
+  <!-- script -->
+</body>
+</html>

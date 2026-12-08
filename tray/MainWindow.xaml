@@ -1,0 +1,272 @@
+<Window
+    x:Class="OpenToken.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="OpenToken">
+    <Grid x:Name="Layout" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Padding="16">
+        <Grid.Resources>
+            <Style x:Key="Caption" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+            </Style>
+            <Style x:Key="Metric" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="27"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            </Style>
+            <Style x:Key="Card" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="8"/>
+                <Setter Property="Padding" Value="12"/>
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid KeyboardAcceleratorPlacementMode="Hidden">
+            <Grid.KeyboardAccelerators>
+                <KeyboardAccelerator Key="Escape" Invoked="EscapePressed"/>
+            </Grid.KeyboardAccelerators>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <Image x:Name="BrandMark" Width="36" Height="36" Source="ms-appx:///OpenToken.png"/>
+                <TextBlock Text="OpenToken" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5">
+                <Button x:Name="RefreshButton" Click="RefreshClicked" AutomationProperties.Name="Refresh usage" ToolTipService.ToolTip="Refresh">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+                </Button>
+                <Button x:Name="OpenDashboardButton" Click="DashboardClicked" AutomationProperties.Name="Open dashboard" ToolTipService.ToolTip="Open dashboard">
+                    <FontIcon Glyph="&#xE8A7;" FontSize="14"/>
+                </Button>
+                <Button x:Name="HideButton" Click="HideClicked" AutomationProperties.Name="Hide OpenToken" ToolTipService.ToolTip="Hide">
+                    <FontIcon Glyph="&#xE711;" FontSize="12"/>
+                </Button>
+            </StackPanel>
+        </Grid>
+        <Grid x:Name="Toolbar" Grid.Row="1" RowSpacing="10" ColumnSpacing="16" Margin="0,13,0,9">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <SelectorBar x:Name="Sections" SelectionChanged="SelectSection">
+                <SelectorBarItem x:Name="OverviewTab" Text="Overview" Tag="overview" IsSelected="True"/>
+                <SelectorBarItem x:Name="TasksTab" Text="Tasks" Tag="tasks"/>
+                <SelectorBarItem x:Name="EngineersTab" Text="Engineers" Tag="engineers"/>
+                <SelectorBarItem x:Name="InsightsTab" Text="Insights" Tag="insights"/>
+                <SelectorBarItem Text="Sources" Tag="sources"/>
+            </SelectorBar>
+            <Grid x:Name="Filters" Grid.Row="1" Grid.ColumnSpan="2" ColumnSpacing="7" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <ComboBox x:Name="DaysBox" AutomationProperties.Name="Date range" SelectionChanged="FilterChanged">
+                    <ComboBoxItem Content="7 days" Tag="7" IsSelected="True"/>
+                    <ComboBoxItem Content="30 days" Tag="30"/>
+                    <ComboBoxItem Content="90 days" Tag="90"/>
+                </ComboBox>
+                <ComboBox x:Name="SourceBox" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="AI provider or editor" SelectionChanged="FilterChanged"/>
+            </Grid>
+        </Grid>
+        <ScrollViewer Grid.Row="2" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" ZoomMode="Disabled">
+            <StackPanel Margin="0,2,4,4" Spacing="11">
+            <Border x:Name="TrendCard" Style="{StaticResource Card}">
+                <StackPanel Spacing="8">
+                    <Grid x:Name="TrendControls" ColumnSpacing="8" RowSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="156"/><ColumnDefinition Width="0"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock Text="Daily trend" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <ComboBox x:Name="ProjectBox" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.Name="Filter charts by project" SelectionChanged="FilterChanged"/>
+                        <ComboBox x:Name="TrendMetric" Grid.Row="1" Grid.ColumnSpan="3" HorizontalAlignment="Stretch" AutomationProperties.Name="Chart metric" SelectionChanged="ChangeTrendMetric">
+                        <ComboBoxItem x:Name="TokensMetric" Content="Total tokens" Tag="tokens" IsSelected="True"/>
+                        <ComboBoxItem x:Name="TokensPerTaskMetric" Content="Tokens per task" Tag="tokens-per-task"/>
+                        <ComboBoxItem x:Name="CostPerTaskMetric" Content="Cost per task" Tag="cost-per-task"/>
+                        <ComboBoxItem x:Name="CostPerMergeMetric" Content="Cost per merged PR" Tag="cost-per-merge"/>
+                        <ComboBoxItem x:Name="CompareCostsMetric" Content="Task vs. merge cost" Tag="compare-costs"/>
+                        </ComboBox>
+                    </Grid>
+                    <ContentControl x:Name="TrendFocus" HorizontalContentAlignment="Stretch" IsTabStop="True" KeyDown="ReadTrendDay" AutomationProperties.Name="Daily chart. Use left and right arrow to read days.">
+                        <Canvas x:Name="TrendPlot" Height="147" HorizontalAlignment="Stretch" SizeChanged="TrendResized"/>
+                    </ContentControl>
+                    <StackPanel x:Name="TrendLegend" Orientation="Horizontal" Spacing="14" Visibility="Collapsed"/>
+                    <TextBlock x:Name="TrendDetail" Text="Reading local usage…" MinHeight="16" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+                    <Grid x:Name="TrendSummary" ColumnSpacing="12" RowSpacing="7">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                        <StackPanel><TextBlock Text="Total tokens" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendTokens" FontSize="19" FontWeight="SemiBold"/></StackPanel>
+                        <StackPanel Grid.Column="1"><TextBlock Text="Tokens per task" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendTokensPerTask" FontSize="19" FontWeight="SemiBold"/></StackPanel>
+                        <StackPanel Grid.Row="1"><TextBlock Text="Cost per task" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendCostPerTask" FontSize="19" FontWeight="SemiBold"/></StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1"><TextBlock Text="Cost per merged PR" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendCostPerMerge" FontSize="19" FontWeight="SemiBold"/></StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+            <Grid>
+                <StackPanel x:Name="OverviewView" Spacing="11">
+                    <Grid x:Name="OverviewMetrics" ColumnSpacing="8" RowSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Cached input" Style="{StaticResource Caption}"/>
+                                <TextBlock x:Name="CachedMetric" Text="—" Style="{StaticResource Metric}"/>
+                                <TextBlock x:Name="CacheLabel" Style="{StaticResource Caption}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Column="1" Style="{StaticResource Card}">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Estimated cost" Style="{StaticResource Caption}"/>
+                                <TextBlock x:Name="CostLabel" Text="—" Style="{StaticResource Metric}"/>
+                                <TextBlock x:Name="RateLabel" Style="{StaticResource Caption}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Style="{StaticResource Card}">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Completed editor tasks" Style="{StaticResource Caption}"/>
+                                <TextBlock x:Name="CompletedLabel" Text="—" Style="{StaticResource Metric}"/>
+                                <TextBlock x:Name="AverageLabel" Style="{StaticResource Caption}"/>
+                            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Card}">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="GitHub activity" Style="{StaticResource Caption}"/>
+                                <TextBlock x:Name="MergedLabel" Text="—" Style="{StaticResource Metric}"/>
+                                <TextBlock x:Name="PushLabel" Style="{StaticResource Caption}"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Useful and wasteful tokens" FontSize="16" FontWeight="SemiBold"/>
+                            <Grid x:Name="OutcomeChart"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+                <Grid x:Name="TasksView" ColumnSpacing="14" RowSpacing="12" Visibility="Collapsed">
+                  <StackPanel Spacing="10">
+                    <TextBlock Text="Editor tasks" FontSize="18" FontWeight="SemiBold"/>
+                    <Border Style="{StaticResource Card}"><Grid x:Name="TaskMixChart"/></Border>
+                    <Border x:Name="ReviewCard" Style="{StaticResource Card}" Visibility="Collapsed">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ReviewDetails" Style="{StaticResource Caption}"/>
+                            <TextBox x:Name="TaskTitle" Header="Task name" MaxLength="180"/>
+                            <ComboBox x:Name="AssessmentBox" Header="Task review" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="Unreviewed" Tag="unreviewed"/>
+                                <ComboBoxItem Content="Useful" Tag="useful"/>
+                                <ComboBoxItem Content="Marked waste" Tag="waste"/>
+                            </ComboBox>
+                            <ComboBox x:Name="PullRequestBox" Header="Linked pull request" HorizontalAlignment="Stretch"/>
+                            <TextBlock x:Name="SuggestionLabel" Style="{StaticResource Caption}"/>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button x:Name="SaveReviewButton" Content="Save review" Style="{StaticResource AccentButtonStyle}" Click="SaveReview"/>
+                                <Button Content="Cancel" Click="CancelReview"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="TaskRows" Spacing="5"/>
+                    <Button x:Name="MoreTasks" Content="Show more tasks" Click="ShowMoreTasks" Visibility="Collapsed"/>
+                  </StackPanel>
+                  <StackPanel Grid.Row="1" Spacing="10">
+                    <TextBlock Text="GitHub activity" FontSize="18" FontWeight="SemiBold"/>
+                    <Border Style="{StaticResource Card}"><Grid x:Name="DeliveryChart"/></Border>
+                    <StackPanel x:Name="DeliveryRows" Spacing="5"/>
+                    <Button x:Name="MoreDelivery" Content="Show more activity" Click="ShowMoreDelivery" Visibility="Collapsed"/>
+                  </StackPanel>
+                </Grid>
+                <StackPanel x:Name="EngineersView" Spacing="10" Visibility="Collapsed">
+                    <TextBlock Text="Work by project and engineer" FontSize="19" FontWeight="SemiBold"/>
+                  <Grid x:Name="EngineeringCards" ColumnSpacing="14" RowSpacing="10">
+                    <Border x:Name="ProjectsCard" VerticalAlignment="Top" Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Tokens by project" FontSize="16" FontWeight="SemiBold"/>
+                            <Grid x:Name="ProjectShareChart"/>
+                            <StackPanel x:Name="ProjectRows" Spacing="9"/>
+                            <Button x:Name="MoreProjects" Content="Show more projects" Click="ShowMoreProjects" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="EditorCostsCard" Grid.Row="1" VerticalAlignment="Top" Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Cost per completed editor task" FontSize="16" FontWeight="SemiBold"/>
+                            <StackPanel x:Name="EditorCostChart"/>
+                            <TextBlock Text="Average by project for tasks with a complete cost estimate." Style="{StaticResource Caption}"/>
+                            <StackPanel x:Name="EditorCostRows" Spacing="9"/>
+                            <Button x:Name="MoreEditorCosts" Content="Show more project costs" Click="ShowMoreEditorCosts" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="MergeCostsCard" Grid.Row="2" VerticalAlignment="Top" Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Cost per merged pull request" FontSize="16" FontWeight="SemiBold"/>
+                            <StackPanel x:Name="MergeCostChart"/>
+                            <TextBlock x:Name="MergeAverage" Style="{StaticResource Metric}"/>
+                            <TextBlock x:Name="MergeCoverage" Style="{StaticResource Caption}"/>
+                            <StackPanel x:Name="MergeCostRows" Spacing="9"/>
+                            <Button x:Name="MoreMergeCosts" Content="Show more engineers" Click="ShowMoreMergeCosts" Visibility="Collapsed"/>
+                            <TextBlock Text="Merged pull requests" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                            <StackPanel x:Name="MergeDetailRows" Spacing="4"/>
+                            <Button x:Name="MoreMergeDetails" Content="Show more pull requests" Click="ShowMoreMergeDetails" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="EngineerOutputCard" Grid.Row="3" VerticalAlignment="Top" Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Output by engineer" FontSize="16" FontWeight="SemiBold"/>
+                            <StackPanel x:Name="EngineerOutputChart"/>
+                            <TextBlock Text="Tasks and merged pull requests are counted separately." Style="{StaticResource Caption}"/>
+                            <StackPanel x:Name="EngineerRows" Spacing="10"/>
+                            <Button x:Name="MoreEngineers" Content="Show more engineers" Click="ShowMoreEngineers" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </Border>
+                  </Grid>
+                </StackPanel>
+                <StackPanel x:Name="InsightsView" Spacing="12" Visibility="Collapsed">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="152"/></Grid.ColumnDefinitions>
+                        <SelectorBar x:Name="InsightTabs" SelectionChanged="SelectInsight">
+                            <SelectorBarItem Text="Resets" Tag="resets" IsSelected="True"/>
+                            <SelectorBarItem x:Name="EfficiencyTab" Text="Efficiency" Tag="efficiency"/>
+                        </SelectorBar>
+                        <ComboBox x:Name="InsightProjectBox" Grid.Column="1" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  AutomationProperties.Name="Filter insights by project" SelectionChanged="InsightProjectChanged"/>
+                    </Grid>
+                    <Grid x:Name="ResetFilters" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                        <ComboBox x:Name="ResetMeterBox" Header="Allowance" HorizontalAlignment="Stretch" SelectionChanged="ResetMeterChanged"/>
+                        <ComboBox x:Name="ResetWindowBox" Grid.Column="1" Header="Inspect window" HorizontalAlignment="Stretch" SelectionChanged="ResetWindowChanged"/>
+                    </Grid>
+                    <ComboBox x:Name="EfficiencyPersonBox" Header="Engineer" MinWidth="172" SelectionChanged="EfficiencyPersonChanged" Visibility="Collapsed"/>
+                    <StackPanel x:Name="InsightCards" Spacing="12"/>
+                </StackPanel>
+                <StackPanel x:Name="SourcesView" Spacing="10" Visibility="Collapsed">
+                    <TextBlock Text="Sources" FontSize="18" FontWeight="SemiBold"/>
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel Spacing="8">
+                            <TextBox x:Name="RepositoriesField" Header="GitHub repositories" PlaceholderText="owner/repo, owner/another-repo"/>
+                            <TextBox x:Name="EngineerField" Header="Local engineer or GitHub login" MaxLength="80"/>
+                            <TextBox x:Name="TimezoneField" Header="Time zone" PlaceholderText="Africa/Johannesburg" MaxLength="80"/>
+                            <Button x:Name="SaveSettingsButton" Content="Save and sync" Style="{StaticResource AccentButtonStyle}" Click="SaveSettings"/>
+                            <TextBlock Text="OpenToken uses your existing GitHub command-line sign-in." Style="{StaticResource Caption}"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel x:Name="SourceRows" Spacing="6"/>
+                    <ToggleSwitch x:Name="StartupSwitch" Header="Start with Windows" Toggled="ChangeStartup"/>
+                    <Button Content="Exit OpenToken" Click="ExitClicked"/>
+                </StackPanel>
+            </Grid>
+            </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="3" ColumnSpacing="8" Margin="0,8,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <ProgressRing x:Name="Loading" IsActive="False" Width="15" Height="15" Visibility="Collapsed"/>
+            <TextBlock x:Name="StatusLabel" Grid.Column="1" Text="Reading local usage…" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+        </Grid>
+    </Grid>
+</Window>
