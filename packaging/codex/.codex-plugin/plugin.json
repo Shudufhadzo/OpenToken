@@ -1,6 +1,6 @@
 {
   "name": "open-token",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "description": "See how many tokens your coding tasks use and link them to GitHub work.",
   "mcpServers": "./.mcp.json",
   "interface": {

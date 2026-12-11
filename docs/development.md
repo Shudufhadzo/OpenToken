@@ -18,10 +18,18 @@ Reload Codex and open OpenToken where the client supports plugin panels. The gen
 ### VS Code
 
 ```powershell
-code --install-extension ./dist/open-token-0.1.0.vsix
+code --install-extension ./dist/open-token-0.7.0.vsix
 ```
 
 Select OpenToken in the Activity Bar. To log finished work, run **OpenToken: Record Completed Task** in the Command Palette.
+
+## Account tracking
+
+Choose **Sources → Connect GitHub** after signing in to github.com with GitHub CLI. The command-line equivalents are `npm run opentoken -- link-github` and `npm run opentoken -- unlink-github`. OpenToken stores the account ID and login, leaving credentials with GitHub CLI. It checks the identity on each GitHub sync. If the active CLI account changes, switch back or explicitly reconnect. Disconnect stops GitHub sync and restores the offline display name.
+
+Linking groups local Codex history and imported entries using the default local labels or matching login under that login. Other named contributors stay separate. Older repository lists stay on disk for compatibility. Connecting retires that list and uses the authenticated account across accessible projects. Disconnecting does not turn old lists back on.
+
+The [GitHub user connection](https://docs.github.com/en/graphql/reference/users#user) supplies authored PRs sorted by last update. The merge date determines the reporting period, even when someone else pressed Merge. Median time to merge uses elapsed time from opening to merge, including waiting time. [GitHub account events](https://docs.github.com/en/rest/activity/events#list-events-performed-by-a-user) supply branch pushes. This feed can lag and is limited to the last 30 days and 300 events of all types. A 90-day view can therefore have much less push history. Check Sources for access failures and partial results.
 
 ## Import usage from another tool
 
@@ -44,9 +52,14 @@ OpenToken can also import OpenTelemetry trace JSON. It reads `gen_ai.usage.input
 
 ## How the numbers work
 
+- **Completed work.** A Codex turn is one editor task. A PR can include many tasks. OpenToken keeps these counts separate. Comparing them with review outcomes gives context for interpreting usage. See [the SPACE framework](https://www.microsoft.com/en-us/research/publication/the-space-of-developer-productivity-theres-more-to-it-than-you-think/) and [DORA’s guidance on delivery metrics](https://dora.dev/guides/dora-metrics/).
+- **What changed.** The 7, 30 and 90 day views compare the last 3, 7 and 28 complete calendar days respectively with the preceding equally long period, in the configured time zone. The main totals include today. Missing prices show a dash. Days with no records contribute no completions. A gap in recording can therefore look like inactivity.
+- **Project mix and reviews.** The project chart uses completed tasks, falling back to token share when no completions are recorded. The largest four projects are shown separately. Review coverage measures the share of tokens with a manual assessment. The shortcut opens the unreviewed completed task with the most tokens in the selection. Only saving a review changes its assessment.
+- **Responsiveness.** The first view can display local data while GitHub syncs. Filters can reuse the most recent local scan for 30 seconds. GitHub results are cached for up to three minutes. Refresh requests a new scan and sync.
+
 - **Tokens and cost.** Total tokens include input and output. Cached input is part of input. OpenToken uses a supplied cost or estimates it from model prices. Average cost per million uses only tokens with a known price.
 - **Tokens and cost per task.** These use recorded usage in the selected date range up to completion. Each task contributes to the date it finished. The overall value averages eligible tasks across the whole selection.
-- **GitHub and engineer output.** OpenToken reports completed editor turns, merged pull requests, and branch pushes separately. Set your GitHub login as your name in **Sources** to group your editor work with GitHub activity. Merge cost uses confirmed links and recorded usage up to the merge, including earlier usage from up to 90 days of available history. The average includes pull requests whose linked usage was fully priced.
+- **GitHub and engineer output.** OpenToken reports completed editor turns, merged pull requests, and branch pushes separately. Connecting GitHub groups your editor work with your account. A project or engineer filter applies to the report. The High benchmark still uses all eligible engineers within the selected project, source and period. Merge cost uses confirmed links and recorded usage up to the merge, including earlier usage from up to 90 days of available history. The average includes pull requests whose linked usage was fully priced.
 - **Resets.** OpenToken groups locally recorded Codex activity by observed account and allowance window. The allowance percentage comes from the account snapshot. Project filters change the local usage figures. Changes in the reported schedule can indicate a new window, and some tokens may fall outside the windows OpenToken can identify.
 - **Efficiency.** High is a reasoning setting. OpenToken estimates the cost per million tokens from recorded High-effort work for each model. It combines those benchmarks in proportion to each engineer's priced usage. A price comparison needs five priced High turns for a model, and a throughput comparison needs three completed High turns. Profiles need one million comparable tokens, at least 80% coverage, and three expected completions. Efficient usage costs more than 10% below High while reaching at least 75% of expected completions. Usage more than 10% above High is classified as Power usage at that throughput and Potential waste below it. Task reviews are separate.
 

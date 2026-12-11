@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
         this.compact = compact;
         this.verifying = verifying;
         InitializeComponent();
+        ArrangeOverview();
+        TrendCard.Background = HeroSurface;
         ArrangeCards(TasksView, 1);
         ArrangeCards(EngineeringCards, 1);
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -199,7 +201,7 @@ public sealed partial class MainWindow : Window
 
     private Collector? validationCollector;
 
-    private async Task RefreshAsync(bool sync = false)
+    private async Task RefreshAsync(bool sync = false, bool reuse = false)
     {
         var generation = ++request;
         dataInvalidated = false;
@@ -210,12 +212,25 @@ public sealed partial class MainWindow : Window
         StatusLabel.Text = sync ? "Syncing sources…" : "Reading usage…";
         try
         {
-            var snapshot = await (validationCollector ?? collector).Request<Dashboard>(
-                "snapshot", new { days, project = Choice(ProjectBox), source = Choice(SourceBox), refresh = sync });
+            var target = validationCollector ?? collector;
+            var project = Choice(ProjectBox);
+            var source = Choice(SourceBox);
+            var engineer = Choice(PersonBox);
+            var preview = data is null && !verifying && section == "overview";
+            var snapshot = await target.Request<Dashboard>("snapshot", new { days, project, source, engineer, refresh = sync, reuse, preview });
             if (generation != request || closing) return;
+            if (snapshot.GithubPending)
+            {
+                data = snapshot;
+                Render(snapshot);
+                StatusLabel.Text = "Local activity ready · Syncing GitHub…";
+                snapshot = await target.Request<Dashboard>("snapshot", new { days, project, source, engineer, reuse = true });
+                if (generation != request || closing) return;
+            }
             data = snapshot;
             Render(snapshot);
-            StatusLabel.Text = $"Updated {snapshot.GeneratedAt.ToLocalTime():HH:mm}";
+            StatusLabel.Text = $"Updated {snapshot.GeneratedAt.ToLocalTime():HH:mm}" +
+                (snapshot.GithubPartial ? "  ·  GitHub data incomplete. See Sources." : "");
         }
         catch (Exception error)
         {
@@ -235,17 +250,8 @@ public sealed partial class MainWindow : Window
     private void Render(Dashboard snapshot)
     {
         SetFilters();
-        var totals = snapshot.Totals;
-        CachedMetric.Text = Compact(totals.Cached);
-        CacheLabel.Text = totals.Tokens > 0 ? $"{(double)totals.Cached / totals.Tokens:P0} of recorded tokens" : "No recorded usage";
-        CostLabel.Text = totals.PricedTokens > 0 ? Currency(totals.Cost) : "—";
-        RateLabel.Text = snapshot.PricedPerMillion is double rate ? $"{Currency(rate)} avg. / 1M priced tokens" : "No priced usage";
-        CompletedLabel.Text = snapshot.Completed.ToString("N0");
-        AverageLabel.Text = snapshot.AverageCompletedTokens is double average ? $"{Compact(average)} avg. tokens / task" : "Average unavailable";
-        MergedLabel.Text = $"{snapshot.Merged:N0} merged";
-        PushLabel.Text = $"{snapshot.PushCount:N0} pushes";
+        IdentityLabel.Text = snapshot.Settings.GithubLogin is { Length: > 0 } login ? $"@{login}" : snapshot.Settings.LocalEngineer;
         RenderTrend(snapshot);
-        RenderTokenOutcomes(snapshot);
         RenderSection();
     }
 
@@ -257,8 +263,9 @@ public sealed partial class MainWindow : Window
         InsightsView.Visibility = section == "insights" ? Visibility.Visible : Visibility.Collapsed;
         SourcesView.Visibility = section == "sources" ? Visibility.Visible : Visibility.Collapsed;
         Filters.Visibility = section == "sources" ? Visibility.Collapsed : Visibility.Visible;
-        TrendCard.Visibility = section is "sources" or "insights" ? Visibility.Collapsed : Visibility.Visible;
+        UpdateOverviewLayout();
         if (data is null) return;
+        if (section == "overview") RenderProductivity(data);
         if (section == "tasks") RenderWork(data);
         if (section == "engineers") RenderEngineers(data);
         if (section == "insights") RenderInsights(data);
@@ -292,13 +299,22 @@ public sealed partial class MainWindow : Window
             action.Click += async (_, _) => await Launcher.LaunchUriAsync(uri);
             return action;
         });
-        Fill(DeliveryRows, deliveryRows, "Add your GitHub repositories in Sources to see delivery activity.");
+        Fill(DeliveryRows, deliveryRows, "No activity in this selection. Check your GitHub account in Sources.");
         MoreDelivery.Visibility = deliveryLimit < snapshot.Delivery.Length ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RenderSources(Dashboard snapshot)
     {
-        RepositoriesField.Text = string.Join(", ", snapshot.Settings.Repositories);
+        var linked = snapshot.Settings.GithubLogin is { Length: > 0 };
+        var legacy = snapshot.Settings.Repositories.Length > 0;
+        AccountName.Text = linked ? $"@{snapshot.Settings.GithubLogin}" : legacy ? "Repository tracking" : "Connect a GitHub account";
+        AccountDetail.Text = linked
+            ? "Local work uses this login. Merges count PRs you authored across accessible projects, whoever merged them."
+            : (legacy ? "Your saved repositories are still active. " : "") +
+              "Connect to track your own PRs and branch pushes across projects and use your login for local activity.";
+        ConnectButton.Content = linked ? "Reconnect GitHub" : "Connect GitHub";
+        DisconnectButton.Visibility = linked || legacy ? Visibility.Visible : Visibility.Collapsed;
+        EngineerField.Visibility = linked ? Visibility.Collapsed : Visibility.Visible;
         EngineerField.Text = snapshot.Settings.LocalEngineer;
         TimezoneField.Text = snapshot.Settings.Timezone;
         Fill(SourceRows, snapshot.SourcesStatus.Select(source => Row(source.Label, source.Detail)), "No source activity yet.");
@@ -312,8 +328,7 @@ public sealed partial class MainWindow : Window
     {
         changingFilters = true;
         SetOptions(ProjectBox, "All projects", (data?.ProjectOptions ?? []).Select(project => (project.Id, project.Label)));
-        SetOptions(InsightProjectBox, "All projects", (data?.ProjectOptions ?? []).Select(project => (project.Id, project.Label)));
-        InsightProjectBox.SelectedIndex = ProjectBox.SelectedIndex;
+        SetOptions(PersonBox, "All engineers", (data?.EngineerOptions ?? []).Select(value => (value, value)));
         SetOptions(SourceBox, "All sources", (data?.SourceOptions ?? []).Select(value => (value, value)));
         changingFilters = false;
     }
@@ -332,7 +347,9 @@ public sealed partial class MainWindow : Window
             if (task.Repository.Length == 0 || pr.Repository == task.Repository || pr.HeadRepository == task.Repository || pr.Id == task.Link?.Id)
                 PullRequestBox.Items.Add(new ComboBoxItem { Content = $"#{pr.Number} · {pr.Title}", Tag = pr.Id });
         }
-        PullRequestBox.SelectedItem = PullRequestBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == task.Link?.Id) ?? PullRequestBox.Items[0];
+        if (task.Link is null && task.LinkedPrId is { Length: > 0 } id)
+            PullRequestBox.Items.Add(new ComboBoxItem { Content = $"Keep saved link · {id}", Tag = id });
+        PullRequestBox.SelectedItem = PullRequestBox.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == task.LinkedPrId) ?? PullRequestBox.Items[0];
         SuggestionLabel.Text = task.Suggestion is { } suggestion ? $"Suggested pull request #{suggestion.Number}. Select it to confirm the link." : "";
         SuggestionLabel.Visibility = task.Suggestion is null ? Visibility.Collapsed : Visibility.Visible;
         ReviewCard.Visibility = Visibility.Visible;
@@ -364,24 +381,37 @@ public sealed partial class MainWindow : Window
     private Task<JsonResult> StoreReview(Collector target, TaskRow task) =>
         target.Request<JsonResult>("review", new { id = task.Id, title = TaskTitle.Text, category = Choice(AssessmentBox), prId = Choice(PullRequestBox) });
 
-    private async void SaveSettings(object sender, RoutedEventArgs args)
+    private async void ChangeAccount(object sender, RoutedEventArgs args) =>
+        await ApplySettings(new { github = (string)((Button)sender).Tag });
+
+    private async void SaveSettings(object sender, RoutedEventArgs args) =>
+        await ApplySettings(new
+        {
+            localEngineer = EngineerField.Visibility == Visibility.Visible ? EngineerField.Text : null,
+            timezone = TimezoneField.Text,
+        });
+
+    private async Task ApplySettings(object input)
     {
-        SaveSettingsButton.IsEnabled = false;
+        SaveSettingsButton.IsEnabled = ConnectButton.IsEnabled = DisconnectButton.IsEnabled = false;
+        StatusLabel.Text = "Updating sources…";
         try
         {
-            await collector.Request<Settings>("configure", new
-            {
-                repositories = RepositoriesField.Text.Split(new[] { ',', ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries),
-                localEngineer = EngineerField.Text, timezone = TimezoneField.Text,
-            });
+            var settings = await collector.Request<Settings>("configure", input);
             app.InvalidateOtherWindow(this);
             changingFilters = true;
-            ProjectBox.SelectedIndex = SourceBox.SelectedIndex = 0;
+            ProjectBox.SelectedIndex = SourceBox.SelectedIndex = PersonBox.SelectedIndex = 0;
             changingFilters = false;
+            CloseReview();
+            if (data is not null)
+            {
+                data = data with { Settings = settings };
+                RenderSources(data);
+            }
             await RefreshAsync(true);
         }
         catch (Exception error) { StatusLabel.Text = error.Message; }
-        finally { SaveSettingsButton.IsEnabled = true; }
+        finally { SaveSettingsButton.IsEnabled = ConnectButton.IsEnabled = DisconnectButton.IsEnabled = true; }
     }
 
     private void ChangeStartup(object sender, RoutedEventArgs args)
@@ -417,7 +447,7 @@ public sealed partial class MainWindow : Window
         taskLimit = deliveryLimit = 12;
         projectLimit = editorCostLimit = mergeCostLimit = engineerLimit = mergeDetailLimit = ReportPageSize;
         CloseReview();
-        await RefreshAsync();
+        await RefreshAsync(reuse: true);
     }
 
     private void ShowMoreTasks(object sender, RoutedEventArgs args) { taskLimit += 12; if (data is not null) RenderWork(data); }
@@ -438,18 +468,12 @@ public sealed partial class MainWindow : Window
     private static string Choice(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
     private static void SetOptions(ComboBox box, string label, IEnumerable<(string Id, string Label)> values)
     {
-        var selected = box.SelectedItem as ComboBoxItem;
-        var id = selected?.Tag as string ?? "";
-        box.Items.Clear();
-        box.Items.Add(new ComboBoxItem { Content = label, Tag = "" });
-        foreach (var value in values) box.Items.Add(new ComboBoxItem { Content = value.Label, Tag = value.Id });
-        var chosen = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == id);
-        if (chosen is null && selected is not null)
-        {
-            chosen = new ComboBoxItem { Content = selected.Content, Tag = id };
-            box.Items.Add(chosen);
-        }
-        box.SelectedItem = chosen ?? box.Items[0];
+        var id = Choice(box);
+        var items = new List<(string Id, string Label)> { ("", label) };
+        items.AddRange(values);
+        if (id.Length > 0 && items.All(option => option.Id != id) && box.SelectedItem is ComboBoxItem selected)
+            items.Add((id, (string)selected.Content));
+        InsightChoices(box, items, id);
     }
 
     private static string Currency(double value) => value.ToString("C2", Dollars);

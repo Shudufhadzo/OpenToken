@@ -9,25 +9,25 @@
 <body>
   <div class="shell">
     <aside class="rail" aria-label="OpenToken">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>OpenToken</span></div>
+      <div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M15 6H10L6 10V22L10 26H22L26 22V15" stroke="#e0fff1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 20H14V17H17V13H21" stroke="#79f0b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="7" r="1.8" fill="#79f0b8"/></svg><span>OpenToken</span></div>
       <nav aria-label="Dashboard">
         <button type="button" data-page="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>Overview</button>
         <button type="button" data-page="tasks"><span class="nav-icon" aria-hidden="true">☷</span>Tasks</button>
         <button type="button" data-page="engineers"><span class="nav-icon" aria-hidden="true">♙</span>Engineers</button>
         <button type="button" data-page="sources"><span class="nav-icon" aria-hidden="true">⛓</span>Sources</button>
       </nav>
-      <div class="rail-footer"><span class="local-dot"></span>Local workspace</div>
+      <div class="rail-footer"><span class="local-dot"></span><span id="identity">Local workspace</span></div>
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <span class="crumb"><span>Workspace</span><span aria-hidden="true">/</span><strong id="crumb">Overview</strong></span>
+        <span class="crumb"><span id="account">Workspace</span><span aria-hidden="true">/</span><strong id="crumb">Overview</strong></span>
         <div class="toolbar">
           <button type="button" class="refresh" id="refresh" aria-label="Refresh data" title="Refresh data">↻</button>
         </div>
       </header>
       <main id="main">
         <div class="heading">
-          <div><h1 id="title">Usage overview</h1><p id="subtitle">See tokens, estimated costs, and completed tasks.</p></div>
+          <div><h1 id="title">Productivity</h1><p id="subtitle">Editor tasks, GitHub delivery and estimated costs.</p></div>
           <div class="period" aria-label="Date range">
             <button type="button" data-days="7" aria-pressed="true">7 days</button>
             <button type="button" data-days="30" aria-pressed="false">30 days</button>
@@ -36,7 +36,8 @@
         </div>
         <div class="filters" id="filters" hidden>
           <span class="date-range" id="date-range"></span>
-          <div><label class="sr-only" for="repo">Repository</label><select id="repo"><option value="">All repositories</option></select></div>
+          <div><label class="sr-only" for="repo">Project</label><select id="repo"><option value="">All projects</option></select></div>
+          <div><label class="sr-only" for="engineer">Engineer</label><select id="engineer"><option value="">All engineers</option></select></div>
           <div><label class="sr-only" for="source">Source</label><select id="source"><option value="">All sources</option></select></div>
         </div>
         <p id="notice" class="notice" role="status">Loading OpenToken…</p>

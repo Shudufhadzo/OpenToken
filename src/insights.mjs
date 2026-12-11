@@ -17,7 +17,7 @@ function tally(target, event, cost, completed) {
   }
 }
 
-export function efficiency(rows, rates) {
+export function efficiency(rows, rates, selectedEngineer) {
   const cohorts = new Map();
   const people = new Map();
   const highCompletedMix = new Map();
@@ -25,7 +25,9 @@ export function efficiency(rows, rates) {
     const model = keyOf(event);
     if (!cohorts.has(model)) cohorts.set(model, { all: usage(), high: usage(), highTurns: new Set() });
     const cohort = cohorts.get(model);
-    tally(cohort.all, event, cost, completed);
+    const name = event.engineer || 'Unassigned';
+    const selected = !selectedEngineer || name === selectedEngineer;
+    if (selected) tally(cohort.all, event, cost, completed);
     if (event.taskId && String(event.effort).toLowerCase() === 'high' && cost != null) {
       tally(cohort.high, event, cost, completed);
       cohort.highTurns.add(event.taskId);
@@ -35,7 +37,7 @@ export function efficiency(rows, rates) {
         mix.set(model, (mix.get(model) ?? 0) + event.input + event.output);
       }
     }
-    const name = event.engineer || 'Unassigned';
+    if (!selected) continue;
     if (!people.has(name)) people.set(name, new Map());
     const work = people.get(name);
     if (!work.has(model)) work.set(model, usage());
@@ -54,7 +56,7 @@ export function efficiency(rows, rates) {
     const tariff = rates[label];
     return { label, tokens: all.tokens, pricedTokens: all.priced, rate: ratePerMillion(all.cost, all.priced), highRate,
       highTurns: highTurns.size, tariff: Array.isArray(tariff) ? tariff : null };
-  }).sort(ordered);
+  }).filter(model => model.tokens > 0).sort(ordered);
 
   const engineers = [...people].map(([label, work]) => {
     let tokens = 0, comparableTokens = 0, cost = 0, benchmark = 0, expected = 0;
@@ -131,7 +133,15 @@ export function resetAnalytics(limits, events, firstDay, lastDay, dayKey, now, s
     let unallocatedTokens = 0;
     for (const { event, project, at } of localEvents) {
       if ((event.account ?? 'local') !== account) continue;
-      const found = windows.find(item => at >= item.start && at < item.end);
+      // Observations are disjoint after schedule changes. Search by end time
+      // and still check the start so a gap is never counted as a reset.
+      let low = 0, high = windows.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (windows[mid].end <= at) low = mid + 1;
+        else high = mid;
+      }
+      const found = windows[low]?.start <= at ? windows[low] : undefined;
       if (event.type === 'usage') {
         const tokens = event.input + event.output;
         if (!found) { unallocatedTokens += tokens; continue; }

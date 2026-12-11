@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/Shudufhadzo/OpenToken.git" },
   "publisher": "opentoken-local",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.cjs",
   "files": ["dashboard.html", "extension.cjs", "symbol.svg", "LICENSE", "THIRD-PARTY-FONTS.txt"],

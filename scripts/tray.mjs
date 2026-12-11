@@ -40,7 +40,7 @@ if (process.argv.includes('--verify')) {
     await writeFile(join(fixture, 'insights.json'), JSON.stringify(insightFixture()));
     await service.configure({ repositories: [] });
     await rm(receipt, { force: true });
-    execFileSync(join(release, 'OpenToken.exe'), ['--verify', receipt, fixture], { cwd: release, timeout: 150_000, windowsHide: true, stdio: 'inherit' });
+    execFileSync(join(release, 'OpenToken.exe'), ['--verify', receipt, fixture], { cwd: release, timeout: 360_000, windowsHide: true, stdio: 'inherit' });
     const result = JSON.parse(await readFile(receipt, 'utf8'));
     if (!result.passed) throw new Error(result.error);
     console.log(JSON.stringify(result));

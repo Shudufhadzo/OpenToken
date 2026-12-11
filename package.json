@@ -1,6 +1,6 @@
 {
   "name": "open-token",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "description": "Track AI coding tokens, estimated costs, and GitHub work.",
   "license": "MIT",
   "private": true,

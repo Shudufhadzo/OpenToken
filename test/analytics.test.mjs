@@ -126,6 +126,9 @@ test('daily costs are weighted by finished work and distinguish unavailable valu
   const today = result.daily.at(-1);
   assert.equal(yesterday.costPerTask, 4);
   assert.equal(today.costPerTask, 1);
+  assert.equal(today.estimatedCost, 0);
+  assert.equal(yesterday.estimatedCost, 105);
+  assert.equal(result.daily[0].estimatedCost, null);
   assert.equal(today.pricedTasks, 2);
   assert.equal(today.costPerMerge, 0);
   assert.equal(yesterday.costPerMerge, null);
@@ -155,4 +158,132 @@ test('project filter applies to the aggregate and the daily chart without losing
   assert.equal(local.dailySummary.costPerTask, 6);
   assert.equal(local.dailySummary.merges, 0);
   assert.equal(local.dailySummary.costPerMerge, null);
+});
+
+import { signedInAccount, readAccountActivity } from '../src/github.mjs';
+import { createService } from '../src/service.mjs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const account = { login: 'Ada', id: 'node-1' };
+test('account sync paginates authored PRs across projects, preserves fork evidence and filters other actors', async () => {
+  assert.deepEqual(await signedInAccount(async () => ({ items: { login: 'Ada', node_id: 'node-1' } })), account);
+  const node = { number: 8, updatedAt: at(-1), createdAt: at(-10), mergedAt: at(-1), author: { login: 'ada' },
+    repository: { nameWithOwner: 'Team/API' }, headRepository: { nameWithOwner: 'Ada/Fork' }, headRefName: 'fix' };
+  const push = { type: 'PushEvent', id: '44', created_at: at(-2), actor: { login: 'ada' },
+    repo: { name: 'Team/Docs' }, payload: { ref: 'refs/heads/fix', head: 'a'.repeat(40) } };
+  const result = await readAccountActivity(account, now - 7 * 86400000, async (endpoint, params) => {
+    if (endpoint === 'graphql') {
+      assert.match(params.query, /UPDATED_AT/);
+      const nodes = params.cursor ? [node, { ...node, repository: { nameWithOwner: 'Team/Other' } },
+        { ...node, number: 9, updatedAt: at(-240) }] : [node, { ...node, number: 10, author: { login: 'someone' } }];
+      return { items: { data: { viewer: { ...account, pullRequests: { nodes, pageInfo: { hasNextPage: true, endCursor: 'next' } } } } } };
+    }
+    assert.equal(endpoint, 'users/Ada/events');
+    if (params.page) return { items: [push, { ...push, id: '45', payload: { ref: 'refs/tags/v1' } }] };
+    return { items: [push, { ...push, id: '66', actor: { login: 'lin' } }], next: { page: '2' } };
+  });
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.pullRequests.map(p => p.id), ['github:team/api#8', 'github:team/other#8']);
+  assert.equal(result.pullRequests[0].headRepository, 'ada/fork');
+  assert.equal(result.pullRequests[0].status, 'Merged');
+  assert.equal(result.pushes.length, 1);
+  assert.equal(result.pushes[0].branch, 'fix');
+  const report = analyze({ ...result, engineer: 'Ada' });
+  assert.equal(report.merged, 2);
+  assert.equal(report.insights.medianMergeHours, 9);
+  assert.deepEqual(report.projectOptions.map(p => p.label), ['owner/api', 'team/api', 'team/docs', 'team/other']);
+  assert.equal(analyze({ ...result, project: 'repo:team/other' }).merged, 1);
+});
+
+test('account switches and partial push sync never substitute other authors or drop fetched PRs', async () => {
+  await assert.rejects(signedInAccount(async () => { throw Error('secret'); }), /gh auth login/);
+  const changed = await readAccountActivity(account, 0, async () => ({ items: { data: { viewer: { login: 'Ada', id: 'another' } } } }));
+  assert.equal(changed.pullRequests.length, 0);
+  assert.match(changed.errors[0], /sign-in changed/);
+  const result = await readAccountActivity(account, 0, async (endpoint) => {
+    if (endpoint !== 'graphql') throw Error('private error');
+    const nodes = [{ number: 1, updatedAt: at(-1), author: { login: 'Ada' }, repository: { nameWithOwner: 'Ada/project' } }];
+    return { items: { data: { viewer: { ...account, pullRequests: { nodes, pageInfo: { hasNextPage: false } } } } } };
+  });
+  assert.equal(result.pullRequests.length, 1);
+  assert.deepEqual(result.errors, ['Push events unavailable.']);
+});
+
+test('linking is persistent, unifies local history, bypasses legacy repos and separates real collaborators', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'opentoken-account-'));
+  try {
+    await writeFile(join(root, 'settings.json'), JSON.stringify({ codexRoot: join(root, 'empty'), localEngineer: 'Local engineer',
+      repositories: ['owner/api'], timezone: 'UTC' }));
+    let calls = 0, repoCalls = 0, finish;
+    const service = createService({ root, clock: () => now, identify: async () => account,
+      github: async () => { repoCalls++; throw Error(); },
+      accountActivity: async (who) => {
+        assert.deepEqual(who, account);
+        calls++;
+        return new Promise(resolve => { finish = resolve; });
+      } });
+    await service.ingest([{ ...event('my', { engineer: 'Local engineer' }), id: '1' },
+      { ...event('my', { engineer: 'Local engineer', type: 'completed' }), id: '2' },
+      { ...event('other', { engineer: 'Sam' }), id: '3' }]);
+    await service.configure({ github: 'connect' });
+    const preview = await service.dashboard({ preview: true });
+    assert.equal(preview.githubPending, true);
+    assert.equal(preview.settings.localEngineer, 'Ada');
+    assert.equal(preview.settings.githubLogin, 'Ada');
+    assert.deepEqual(preview.settings.repositories, []);
+    assert.equal((await createService({ root }).readSettings()).localEngineer, 'Ada');
+    finish({ pullRequests: [pr(2, { engineer: 'Ada' })], pushes: [], errors: [] });
+    const full = await service.dashboard({ reuse: true, engineer: 'Ada' });
+    assert.equal(full.githubPending, false);
+    assert.equal(full.engineers.length, 1);
+    assert.equal(full.engineers[0].completed, 1);
+    assert.equal(full.engineers[0].merged, 1);
+    assert.equal(full.totals.tokens, 120);
+    assert.deepEqual(full.engineerOptions, ['Ada', 'Sam']);
+    assert.equal(full.insights.reviewId, full.tasks[0].id);
+    await service.review({ id: full.insights.reviewId, category: 'useful', prId: 'github:owner/api#2' });
+    assert.equal((await service.dashboard({ reuse: true })).insights.pending, 0);
+    await service.configure({ github: 'disconnect' });
+    const offline = await service.dashboard();
+    assert.equal(offline.merged, 0);
+    assert.equal(offline.completed, 1);
+    assert.equal(offline.tasks.find(task => task.completedAt).linkedPrId, 'github:owner/api#2');
+    assert.equal(offline.settings.githubLogin, '');
+    assert.equal(calls, 1);
+    assert.equal(repoCalls, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('work comparisons use matching complete local dates, weighted cost, true zeros and elapsed PR time', () => {
+  const events = [-130, -60, -50, -49, -1].flatMap((h, i) => [
+    event('task:' + i, { at: at(h), cost: [2, 0, 3, 6, 88][i] }),
+    event('task:' + i, { at: at(h), type: 'completed' }),
+  ]);
+  const report = analyze({ events, pullRequests: [pr(1), pr(2, { at: at(-4) }), pr(3, { at: at(0) })] });
+  assert.equal(report.insights.earlier.completed, 1);
+  assert.equal(report.insights.recent.completed, 3);
+  assert.equal(report.insights.recent.costPerTask, 3);
+  assert.equal(report.insights.recent.end, '2026-12-06');
+  assert.equal(report.insights.medianMergeHours, 49);
+  assert.equal(report.insights.timedMerges, 2);
+  assert.equal(report.completed, 5);
+  assert.equal(analyze({ days: 30 }).insights.span, 7);
+  assert.equal(analyze({ days: 90 }).insights.span, 28);
+  assert.equal(analyze({}).insights.recent.costPerTask, null);
+  assert.equal(analyze({}).insights.medianMergeHours, null);
+});
+
+test('engineer selection retains the same model baseline and filters delivery by PR author', () => {
+  const events = Array.from({ length: 6 }, (_, i) => [
+    event(String(i), { model: 'm', effort: i ? 'high' : 'medium', engineer: i ? 'jay' : 'ada' }),
+    event(String(i), { type: 'completed', engineer: i ? 'jay' : 'ada' }),
+  ]).flat();
+  const report = analyze({ events, engineer: 'ada', pullRequests: [pr(1), pr(2, { engineer: 'jay' })] });
+  assert.equal(report.efficiency.models[0].highTurns, 5);
+  assert.equal(report.efficiency.engineers.length, 1);
+  assert.equal(report.efficiency.engineers[0].comparableTokens, 120);
+  assert.equal(report.completed, 1);
+  assert.equal(report.merged, 1);
 });

@@ -16,7 +16,7 @@ internal sealed class Collector : IDisposable
 
     public async Task<T> Request<T>(string action, object input)
     {
-        await gate.WaitAsync();
+        await gate.WaitAsync().ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(disposed, this);
@@ -28,8 +28,8 @@ internal sealed class Collector : IDisposable
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
             var id = ++sequence;
             var request = JsonSerializer.Serialize(new { id, action, input }, options);
-            await worker.StandardInput.WriteLineAsync(request.AsMemory(), timeout.Token);
-            var line = await worker.StandardOutput.ReadLineAsync(timeout.Token);
+            await worker.StandardInput.WriteLineAsync(request.AsMemory(), timeout.Token).ConfigureAwait(false);
+            var line = await worker.StandardOutput.ReadLineAsync(timeout.Token).ConfigureAwait(false);
             if (line is null) throw new IOException("The local OpenToken collector closed unexpectedly. Try Refresh.");
             var reply = JsonSerializer.Deserialize<Reply<T>>(line, options);
             if (reply?.Id != id) throw new IOException("The local OpenToken collector returned an invalid response.");
@@ -105,19 +105,19 @@ internal sealed class Collector : IDisposable
 internal sealed record TokenTotals(long Tokens, long Cached, double Cost, long PricedTokens);
 internal sealed record Outcomes(long Useful, long Waste, long Unreviewed);
 internal sealed record TokenDay(string Date, long Useful, long Waste, long Unreviewed);
-internal sealed record Settings(string[] Repositories, string LocalEngineer, string Timezone);
+internal sealed record Settings(string[] Repositories, string LocalEngineer, string Timezone, string? GithubLogin);
 internal sealed record SourceStatus(string Label, string Detail);
 internal sealed record EngineerRow(string Label, long Tokens, int Completed, int Merged, int Pushes, double Cost, long PricedTokens);
 internal sealed record PrLink(string Id, int Number, string Title, string Repository, string? HeadRepository, string? Url, string? Status);
 internal sealed record LinkedUsage(long Tokens);
 internal sealed record DeliveryRow(string Id, string Title, string Repository, string Engineer, string Type, string? Status, string? Url, LinkedUsage? LinkedUsage);
-internal sealed record TaskRow(string Id, string Title, string Source, string Repository, string Engineer, long Tokens, long Cached, double Cost, long PricedTokens, string Category, string Status, PrLink? Link, PrLink? Suggestion);
+internal sealed record TaskRow(string Id, string Title, string Source, string Repository, string Engineer, long Tokens, long Cached, double Cost, long PricedTokens, string Category, string Status, PrLink? Link, PrLink? Suggestion, string? LinkedPrId);
 internal sealed record ProjectUsage(string Label, string Repository, string Kind, long Tokens, long Cached, double Cost, long PricedTokens, int Completed, int PricedTasks, double? AverageTaskCost);
 internal sealed record EngineerMergeCost(string Label, int Merged, int Priced, double? Average);
 internal sealed record MergedPullRequest(int Number, string Title, string Repository, string Engineer, string? Url, long Tokens, long PricedTokens, string CostStatus, double? Cost);
 internal sealed record MergeCosts(int Merged, int Priced, double? Average, EngineerMergeCost[] Engineers, MergedPullRequest[] PullRequests);
 internal sealed record ProjectChoice(string Id, string Label, string Repository, string Kind);
-internal sealed record DailyMetrics(string? Date, long Tokens, int Completed, int TasksWithUsage, int PricedTasks, int Merges, int PricedMerges, int Pushes, double? TokensPerTask, double? CostPerTask, double? CostPerMerge);
+internal sealed record DailyMetrics(string? Date, long Tokens, int Completed, int TasksWithUsage, int PricedTasks, int Merges, int PricedMerges, int Pushes, double? TokensPerTask, double? CostPerTask, double? CostPerMerge, double? EstimatedCost);
 internal sealed record ResetProject(string Label, long Tokens);
 internal sealed record ResetWindow(long Start, long End, long Scheduled, long LastSeen, double Used, string Status,
     long Tokens, int Completed, ResetProject[] Projects, bool UsedIsCurrent);
@@ -126,10 +126,13 @@ internal sealed record EfficiencyModel(string Label, long Tokens, long PricedTok
 internal sealed record EfficiencyEngineer(string Label, long Tokens, long ComparableTokens, double Cost, double Benchmark,
     double? Rate, double? HighRate, int Completed, double? Expected, string Profile);
 internal sealed record EfficiencyReport(EfficiencyModel[] Models, EfficiencyEngineer[] Engineers);
+internal sealed record WorkPeriod(string Start, string End, int Completed, int Merges, int PricedTasks, double? CostPerTask);
+internal sealed record Productivity(int ActiveDays, int Span, WorkPeriod Earlier, WorkPeriod Recent,
+    double? MedianMergeHours, int TimedMerges, string? ReviewId, long ReviewTokens, int Pending);
 internal sealed record Dashboard(
     TokenTotals Totals, Outcomes Bucket, TokenDay[] Series, double? PricedPerMillion, int Completed,
     int Merged, int PushCount, double? AverageCompletedTokens, TaskRow[] Tasks, DeliveryRow[] Delivery,
     EngineerRow[] Engineers, ProjectUsage[] Projects, MergeCosts MergeCosts, PrLink[] PullRequests, string[] Repositories, string[] SourceOptions, Settings Settings,
     SourceStatus[] SourcesStatus, string[] Dates, DateTimeOffset GeneratedAt,
     DailyMetrics[] Daily, DailyMetrics DailySummary, ProjectChoice[] ProjectOptions,
-    ResetGroup[]? Resets, EfficiencyReport? Efficiency);
+    ResetGroup[]? Resets, EfficiencyReport? Efficiency, Productivity Insights, string[] EngineerOptions, bool GithubPartial, bool GithubPending);

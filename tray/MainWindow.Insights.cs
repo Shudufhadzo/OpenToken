@@ -29,12 +29,6 @@ public sealed partial class MainWindow
         if (ready && data is not null) RenderInsights(data);
     }
 
-    private void InsightProjectChanged(object sender, SelectionChangedEventArgs args)
-    {
-        if (!ready || changingFilters || InsightProjectBox.SelectedIndex < 0) return;
-        ProjectBox.SelectedIndex = InsightProjectBox.SelectedIndex;
-    }
-
     private void ResetMeterChanged(object sender, SelectionChangedEventArgs args)
     {
         if (!ready || settingInsights || data is null) return;
@@ -45,7 +39,6 @@ public sealed partial class MainWindow
     }
 
     private void ResetWindowChanged(object sender, SelectionChangedEventArgs args) => InsightFilterChanged();
-    private void EfficiencyPersonChanged(object sender, SelectionChangedEventArgs args) => InsightFilterChanged();
 
     private void InsightFilterChanged()
     {
@@ -57,7 +50,6 @@ public sealed partial class MainWindow
         InsightCards.Children.Clear();
         var resets = insight == "resets";
         ResetFilters.Visibility = resets ? Visibility.Visible : Visibility.Collapsed;
-        EfficiencyPersonBox.Visibility = resets ? Visibility.Collapsed : Visibility.Visible;
         if (resets) RenderResets(snapshot);
         else RenderEfficiency(snapshot.Efficiency);
     }
@@ -117,13 +109,7 @@ public sealed partial class MainWindow
 
     private void RenderEfficiency(EfficiencyReport? report)
     {
-        var all = report?.Engineers ?? [];
-        var selected = Choice(EfficiencyPersonBox);
-        if (!all.Any(person => person.Label == selected)) selected = "";
-        settingInsights = true;
-        InsightChoices(EfficiencyPersonBox, new[] { ("", "All engineers") }.Concat(all.Select(person => (person.Label, person.Label))), selected);
-        settingInsights = false;
-        var engineers = selected.Length > 0 ? all.Where(person => person.Label == selected).ToArray() : all;
+        var engineers = report?.Engineers ?? [];
         var comparable = engineers.Where(person => person.Rate.HasValue && person.HighRate.HasValue).ToArray();
         var comparedTotals = comparable.Sum(person => person.ComparableTokens);
         var benchmark = comparable.Sum(person => person.Benchmark);

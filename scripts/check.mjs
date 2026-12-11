@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -15,7 +15,7 @@ execFileSync(process.execPath, ['--test', 'test/core.test.mjs', 'test/analytics.
 const packages = await buildPackages({ vsix: true });
 const fixture = await mkdtemp(join(tmpdir(), 'opentoken-e2e-'));
 const dataRoot = join(fixture, 'data');
-const client = new Client({ name: 'opentoken-verification', version: '0.1.0' });
+const client = new Client({ name: 'opentoken-verification', version: '0.7.0' });
 let preview, browser;
 try {
   const service = await seedFixture(dataRoot, +new Date('2026-12-07T12:00:00Z'));
@@ -32,7 +32,7 @@ try {
   assert.equal(open._meta['openai/ui'].entrypoints[0].type, 'global');
   assert.deepEqual(tools.find((tool) => tool.name === 'opentoken_snapshot')._meta.ui.visibility, ['app']);
   const result = await client.readResource({ uri: open._meta.ui.resourceUri });
-  assert.match(result.contents[0].text, /Usage overview/);
+  assert.match(result.contents[0].text, /Productivity/);
   const live = await client.callTool({ name: 'opentoken_snapshot', arguments: { days: 7 } }, undefined, { timeout: 15_000 });
   assert.equal(live.structuredContent.totals.tokens, 0);
   console.log('Verified installed-layout MCP tools, sidebar metadata, UI resource and read-only live access.');
@@ -63,11 +63,26 @@ try {
   await page.goto(preview.url);
   await page.getByRole('heading', { name: 'Token outcomes' }).waitFor();
   await page.evaluate(() => document.fonts.ready);
+  assert.equal(await page.locator('.work-plot .column').count(), 7);
+  assert.equal(await page.locator('.work-plot .merged').count(), 7);
+  await page.locator('.column').first().focus();
+  assert.match(await page.locator('.day-note').textContent(), /tasks.*merged.*tokens/);
+  await page.screenshot({ path: join(packages.dist, 'opentoken-preview.png'), fullPage: true });
+  await page.locator('.review-next').click();
+  assert.equal(await page.getByLabel('Task name').inputValue(), 'Review retry edge cases');
+  await page.keyboard.press('Escape');
+  await page.getByRole('combobox', { name: 'Engineer', exact: true }).selectOption('mira-chen');
+  await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
+  assert.equal(await page.locator('.stat strong').first().textContent(), '4');
+  await page.locator('#engineer').selectOption('');
+  await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
+  await page.locator('#metric').selectOption('cost');
+  assert.equal(await page.locator('.column .merged').count(), 0);
+  await page.locator('#metric').selectOption('tokens');
   assert.ok(await page.locator('.plot').evaluate((plot) => {
     const baseline = plot.getBoundingClientRect().bottom;
     return [...plot.querySelectorAll('.bands')].every((bar) => Math.abs(baseline - bar.getBoundingClientRect().bottom) <= 1);
   }), 'Token bars share the zero baseline.');
-  await page.screenshot({ path: join(packages.dist, 'opentoken-preview.png'), fullPage: true });
   const tasks = page.getByRole('button', { name: 'Refactor billing event ingestion' });
   await tasks.click();
   await page.getByRole('dialog').waitFor();
@@ -88,15 +103,41 @@ try {
   await page.getByRole('button', { name: 'Overview', exact: true }).click();
   await page.getByRole('button', { name: '7 days' }).click();
   await page.getByText('Daily usage by assessment').waitFor();
+  await page.locator('#metric').selectOption('work');
   await page.setViewportSize({ width: 320, height: 900 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.screenshot({ path: join(packages.dist, 'opentoken-sidebar.png'), fullPage: true });
-  await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOption('lumen/platform');
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('repo:lumen/platform');
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
   assert.equal(await page.getByRole('button', { name: 'Billing event ingestion reviewed' }).count(), 0);
+  await page.getByRole('button', { name: 'Sources', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect GitHub' }).waitFor();
+  assert.equal(await page.getByLabel('GitHub repositories').count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  const editor = await readFile(join(packages.vscode, 'dashboard.html'), 'utf8');
+  assert.ok(!editor.includes('ui/initialize') && result.contents[0].text.includes('ui/initialize'));
+  const sidebar = await browser.newPage({ viewport: { width: 320, height: 900 } });
+  sidebar.on('pageerror', error => errors.push(error.message));
+  await sidebar.exposeFunction('readSnapshot', async input => service.dashboard(input));
+  await sidebar.addInitScript(() => {
+    window.acquireVsCodeApi = () => ({
+      async postMessage(message) {
+        if (message.action !== 'snapshot') throw Error('Unexpected editor operation');
+        window.postMessage({ request: message.request, result: await window.readSnapshot(message.input) }, '*');
+      },
+    });
+  });
+  await sidebar.route(preview.url + '/editor', route => route.fulfill({ contentType: 'text/html', body: editor }));
+  await sidebar.goto(preview.url + '/editor');
+  await sidebar.getByRole('heading', { name: 'Tasks by project' }).waitFor();
+  await sidebar.locator('#engineer').selectOption('jay-okafor');
+  await sidebar.waitForFunction(() => !document.querySelector('#refresh').disabled);
+  assert.equal(await sidebar.locator('.stat strong').first().textContent(), '3');
+  assert.equal(await sidebar.evaluate(() => document.documentElement.scrollWidth), 320);
+  await sidebar.close();
   assert.deepEqual(errors, []);
   console.log('Verified browser dashboard, 320px sidebar layout, filtering, review and reporting flows.');
-  assert.ok(existsSync(join(packages.dist, 'open-token-0.1.0.vsix')));
+  assert.ok(existsSync(join(packages.dist, 'open-token-0.7.0.vsix')));
 } finally {
   await browser?.close();
   preview?.server.close();

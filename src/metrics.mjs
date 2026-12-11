@@ -62,15 +62,15 @@ function dailyMetrics(day) {
   };
 }
 
-export function summarize({ events, limits = [], pullRequests, pushes, reviews, settings, days, now, repo, source, project: selectedProject }) {
+export function summarize({ events, limits = [], pullRequests, pushes, reviews, settings, days, now, repo, source, project: selectedProject, engineer: selectedEngineer }) {
   const format = new Intl.DateTimeFormat('en-CA', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
-  const dayKey = (when) => format.format(new Date(when));
+  const dayKey = (when) => format.format(typeof when === 'number' ? when : Date.parse(when));
   const today = new Date(dayKey(now) + 'T00:00:00Z');
   const series = new Map(Array.from({ length: days }, (_, i) => {
     const date = new Date(+today - (days - i - 1) * 86_400_000).toISOString().slice(0, 10);
     return [date, { date, useful: 0, waste: 0, unreviewed: 0 }];
   }));
-  const trend = new Map([...series.keys()].map((date) => [date, { date, ...dailyTotals() }]));
+  const trend = new Map([...series.keys()].map((date) => [date, { date, ...dailyTotals(), estimatedCost: null }]));
   const inRange = (date) => !!date && series.has(dayKey(date));
   const overrides = settings.rates ?? {};
   const rates = Object.assign(Object.create(null), standardRates, overrides);
@@ -88,6 +88,15 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   const tasks = new Map();
   const allRepos = new Set(settings.repositories);
   const allSources = new Set();
+  const engineerOptions = new Set();
+  const person = item => item.engineer || 'Unassigned';
+  const matchesPerson = item => !selectedEngineer || person(item) === selectedEngineer;
+  const addRepository = name => {
+    if (!name) return;
+    allRepos.add(name);
+    const p = projectOf({ repository: name });
+    projectOptions.set(p.id, p);
+  };
   const matchesRepository = (repository) => (!repo || repository === repo) && (!selectedProject || selectedProject === `repo:${repository}`);
   const matchesSource = (event) => !source || event.source === source;
   const matchesEvent = (event, project) => (!repo || project.repository === repo) && (!selectedProject || project.id === selectedProject) && matchesSource(event);
@@ -130,12 +139,14 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     const linkedPr = prsById.get(review.prId);
     const attributedRepository = root?.repository || linkedPr?.repository;
     if (!event.repository && attributedRepository) event = { ...event, repository: attributedRepository };
-    return { event, id, review, linkedPr, project: projectOf(event) };
+    const at = Date.parse(event.at);
+    const date = at >= now - (days + 1) * dayMilliseconds ? dayKey(at) : '';
+    return { event, id, review, linkedPr, project: projectOf(event), at, date };
   }
   const resolvedEvents = events.map(resolveEvent);
   const completionDays = new Map();
-  for (const { event, id, project } of resolvedEvents) {
-    if (event.type === 'completed' && inRange(event.at) && matchesEvent(event, project)
+  for (const { event, id, project, date } of resolvedEvents) {
+    if (event.type === 'completed' && series.has(date) && matchesEvent(event, project)
       && event.at > (completionDays.get(id) ?? '')) completionDays.set(id, event.at);
   }
   const completionUsage = new Map();
@@ -143,26 +154,33 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   const comparedUsage = [];
 
   // Prefer a human-confirmed PR. A branch/actor/time match is a suggestion only.
-  for (const { event, id, review, linkedPr, project } of resolvedEvents) {
+  for (const { event, id, review, linkedPr, project, at, date } of resolvedEvents) {
+    if (event.repository) allRepos.add(event.repository);
+    allSources.add(event.source);
+    const selectedDate = series.has(date);
+    if (!selectedDate && !linkedPr?.mergedAt) continue;
     const cost = event.type === 'usage' ? estimate(event, rates, overrides) : null;
-    if (linkedPr?.mergedAt && event.type === 'usage' && (!source || source === 'GitHub' || event.source === source)
+    if (linkedPr?.mergedAt && matchesPerson(linkedPr) && event.type === 'usage' && (!source || source === 'GitHub' || event.source === source)
       && matchesRepository(linkedPr.repository) && inRange(linkedPr.mergedAt)
-      && event.at <= linkedPr.mergedAt && Date.parse(event.at) >= now - 91 * dayMilliseconds) {
+      && event.at <= linkedPr.mergedAt && at >= now - 91 * dayMilliseconds) {
       if (!mergedUsage.has(linkedPr.id)) mergedUsage.set(linkedPr.id, totals());
       addUsage(mergedUsage.get(linkedPr.id), event, cost);
     }
-    if (event.repository) allRepos.add(event.repository);
-    allSources.add(event.source);
-    if (!inRange(event.at) || !matchesSource(event)) continue;
+    if (!selectedDate || !matchesSource(event)) continue;
     projectOptions.set(project.id, project);
     if (!matchesEvent(event, project)) continue;
-    selectedEvents.push({ event, project, at: Date.parse(event.at) });
+    engineerOptions.add(person(event));
+    if (event.type === 'usage') {
+      comparedUsage.push({ event, cost, completed: !!event.taskId && event.at <= (completionDays.get(id) ?? '') });
+    }
+    if (!matchesPerson(event)) continue;
+    if (event.source === 'Codex') selectedEvents.push({ event, project, at });
     const projectTotals = projectGroup(project);
     const category = reviewOptions.includes(review.category) && event.taskId ? review.category : 'unreviewed';
     if (!tasks.has(id)) tasks.set(id, {
       id, ...totals(), at: event.at, source: event.source, repository: event.repository, title: review.title || (event.taskId ? event.title || `${event.source} task` : `Unattributed ${event.source} usage`),
       engineer: event.engineer || 'Unassigned', branch: event.branch, projectId: projectTotals.id, category,
-      status: event.taskId ? 'In progress' : 'Unattributed', completedAt: '', link: linkedPr,
+      status: event.taskId ? 'In progress' : 'Unattributed', completedAt: '', link: linkedPr, linkedPrId: review.prId || undefined,
     });
     const task = tasks.get(id);
     const engineer = group(byEngineer, event.engineer || 'Unassigned');
@@ -178,7 +196,6 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     }
     if (event.at > task.at) task.at = event.at;
     if (event.type !== 'usage') continue;
-    comparedUsage.push({ event, cost, completed: !!event.taskId && event.at <= (completionDays.get(id) ?? '') });
     for (const target of [total, task, engineer, tool, group(byModel, event.model || 'Unknown model'), projectTotals]) addUsage(target, event, cost);
     const tokens = event.input + event.output;
     if (completionDays.has(id) && event.at <= completionDays.get(id)) {
@@ -186,9 +203,10 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
       addUsage(completionUsage.get(id), event, cost);
     }
     bucket[category] += tokens;
-    const date = dayKey(event.at);
     series.get(date)[category] += tokens;
-    trend.get(date).tokens += tokens;
+    const day = trend.get(date);
+    day.tokens += tokens;
+    if (cost != null) day.estimatedCost = (day.estimatedCost ?? 0) + cost;
   }
 
   for (const task of tasks.values()) {
@@ -209,15 +227,23 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   const delivery = [];
   const mergedPullRequests = [];
   const costByEngineer = new Map();
-  if (pullRequests.length || pushes.length || settings.repositories.length) allSources.add('GitHub');
+  const mergeTimes = [];
+  if (settings.githubAccount || pullRequests.length || pushes.length || settings.repositories.length) allSources.add('GitHub');
   for (const pr of pullRequests) {
     const inSelection = (matchesRepository(pr.repository) && matchesSource(pr)) || mergedUsage.has(pr.id);
-    if (!inSelection || ![pr.at, pr.closedAt, pr.mergedAt, pr.updatedAt].some(inRange)) continue;
+    const activityDate = [pr.mergedAt, pr.closedAt, pr.updatedAt, pr.at].find(inRange);
+    if (!activityDate) continue;
+    addRepository(pr.repository);
+    if (!inSelection) continue;
+    engineerOptions.add(person(pr));
+    if (!matchesPerson(pr)) continue;
     const linkedUsage = prUsage.get(pr.id);
-    delivery.push({ ...pr, linkedUsage, at: [pr.mergedAt, pr.closedAt, pr.updatedAt, pr.at].find(inRange) });
+    delivery.push({ ...pr, linkedUsage, at: activityDate });
     if (!inRange(pr.mergedAt)) continue;
     const day = trend.get(dayKey(pr.mergedAt));
     day.merges++;
+    const hours = (Date.parse(pr.mergedAt) - Date.parse(pr.at)) / 3_600_000;
+    if (Number.isFinite(hours) && hours >= 0) mergeTimes.push(hours);
     const engineer = pr.engineer || 'Unassigned';
     group(byEngineer, engineer).merged++;
     const usage = mergedUsage.get(pr.id);
@@ -240,7 +266,11 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     }
   }
   for (const push of pushes) {
-    if (!matchesRepository(push.repository) || !matchesSource(push) || !inRange(push.at)) continue;
+    if (!inRange(push.at)) continue;
+    addRepository(push.repository);
+    if (!matchesRepository(push.repository) || !matchesSource(push)) continue;
+    engineerOptions.add(person(push));
+    if (!matchesPerson(push)) continue;
     delivery.push(push);
     group(byEngineer, push.engineer || 'Unassigned').pushes++;
     trend.get(dayKey(push.at)).pushes++;
@@ -269,13 +299,16 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   const totalTrend = dailyTotals();
   for (const day of trend.values()) for (const field of Object.keys(totalTrend)) totalTrend[field] += day[field];
   const dates = [...series.keys()];
+  const daily = [...trend.values()].map(dailyMetrics);
+  const insights = productivity(daily, completed, mergeTimes);
+  const comparison = efficiency(comparedUsage, rates, selectedEngineer);
   return {
     totals: total, bucket, series: [...series.values()], pricedPerMillion, dates: [...series.keys()], timezone: settings.timezone,
     tasks: taskList, completed: completed.length,
     averageCompletedTokens: dailyMetrics(totalTrend).tokensPerTask,
-    daily: [...trend.values()].map(dailyMetrics), dailySummary: dailyMetrics(totalTrend),
-    merged: delivery.filter((item) => inRange(item.mergedAt)).length,
-    pushCount: delivery.filter((item) => item.type === 'push').length,
+    daily, insights, engineerOptions: [...engineerOptions].sort(), dailySummary: dailyMetrics(totalTrend),
+    merged: totalTrend.merges,
+    pushCount: totalTrend.pushes,
     delivery: delivery.sort((a, b) => b.at.localeCompare(a.at)), pullRequests,
     engineers: [...byEngineer.values()].sort((a, b) => b.merged - a.merged || b.completed - a.completed || b.tokens - a.tokens),
     projects: [...byProject.values()].map(({ pricedTaskCost, ...project }) => ({
@@ -293,6 +326,30 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     repositories: [...allRepos].sort(), sourceOptions: [...allSources].sort(),
     projectOptions: [...projectOptions.values()].sort((a, b) => a.label.localeCompare(b.label)),
     resets: resetAnalytics(limits, selectedEvents, dates[0], dates.at(-1), dayKey, now, source),
-    efficiency: efficiency(comparedUsage, rates),
+    efficiency: comparison,
   };
+}
+
+// Compare adjacent equal spans inside the requested range. Exclude the current
+// calendar day so that a half-finished day cannot depress the latest result.
+function productivity(daily, completed, mergeTimes) {
+  const span = daily.length === 90 ? 28 : daily.length === 30 ? 7 : 3;
+  const period = rows => {
+    const sum = dailyTotals();
+    for (const row of rows) for (const key of Object.keys(sum)) sum[key] += row[key];
+    return { start: rows[0]?.date, end: rows.at(-1)?.date, ...dailyMetrics(sum) };
+  };
+  const earlier = period(daily.slice(-2 * span - 1, -span - 1));
+  const recent = period(daily.slice(-span - 1, -1));
+  const activeDays = daily.filter(day => day.completed > 0).length;
+  mergeTimes.sort((a, b) => a - b);
+  const middle = Math.floor(mergeTimes.length / 2);
+  const medianMergeHours = !mergeTimes.length ? null : (mergeTimes[middle] + mergeTimes[Math.floor((mergeTimes.length - 1) / 2)]) / 2;
+  let reviewId = null, reviewTokens = 0, pending = 0;
+  for (const task of completed) {
+    if (task.category !== 'unreviewed' || !task.id.startsWith('task:') || !task.tokens) continue;
+    pending++;
+    if (task.tokens > reviewTokens) { reviewId = task.id; reviewTokens = task.tokens; }
+  }
+  return { activeDays, span, earlier, recent, medianMergeHours, timedMerges: mergeTimes.length, reviewId, reviewTokens, pending };
 }

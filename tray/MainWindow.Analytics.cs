@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         MergeAverage.Text = DisplayCost(costs.Average);
         MergeCoverage.Text = costs.Merged > 0
             ? $"{costs.Priced:N0} of {costs.Merged:N0} merged PRs priced. Estimates use confirmed task links and recorded usage through the merge."
-            : "Merged pull requests will appear here when GitHub repositories are connected and have activity in this selection.";
+            : "Merged pull requests will appear here when your GitHub account has activity in this selection.";
         DrawRank(MergeCostChart, costs.Engineers.Where(engineer => engineer.Average.HasValue).Take(5)
             .Select(engineer => new Rank(engineer.Label, engineer.Average!.Value)).ToArray(), value => ChartCost(value), DeliveryAccent);
         Fill(MergeCostRows, costs.Engineers.Take(mergeCostLimit).Select(engineer => Row(

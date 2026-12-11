@@ -10,9 +10,9 @@ const marketplace = join(dist, 'codex');
 const codex = join(marketplace, 'plugins', 'open-token');
 const vscode = join(dist, 'vscode');
 
-export async function buildUi() {
+export async function buildUi({ mcp = true } = {}) {
   const [{ outputFiles }, template, css, dm, outfit] = await Promise.all([
-    bundle({ entryPoints: [join(root, 'ui/app.mjs')], bundle: true, write: false, minify: true, format: 'iife', target: 'es2022' }),
+    bundle({ entryPoints: [join(root, 'ui/app.mjs')], bundle: true, write: false, minify: true, format: 'iife', target: 'es2022', define: { __MCP__: JSON.stringify(mcp) } }),
     readFile(join(root, 'ui/index.html'), 'utf8'),
     readFile(join(root, 'ui/style.css'), 'utf8'),
     readFile(join(root, 'node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2')),
@@ -27,7 +27,7 @@ export async function buildUi() {
 
 const json = (value) => JSON.stringify(value, null, 2) + '\n';
 export async function buildPackages({ vsix = false } = {}) {
-  const html = await buildUi();
+  const [html, editorHtml] = await Promise.all([buildUi(), buildUi({ mcp: false })]);
   const fontNotices = await Promise.all(['dm-sans', 'outfit'].map(async (font) => {
     const license = await readFile(join(root, 'node_modules/@fontsource-variable', font, 'LICENSE'), 'utf8');
     return `${font}\n\n${license}`;
@@ -37,7 +37,7 @@ export async function buildPackages({ vsix = false } = {}) {
   await Promise.all([
     writeFile(join(dist, 'dashboard.html'), html),
     writeFile(join(codex, 'dashboard.html'), html),
-    writeFile(join(vscode, 'dashboard.html'), html),
+    writeFile(join(vscode, 'dashboard.html'), editorHtml),
     cp(join(root, 'packaging/codex'), codex, { recursive: true }),
     cp(join(root, 'packaging/vscode'), vscode, { recursive: true }),
     cp(join(root, 'LICENSE'), join(vscode, 'LICENSE')),
@@ -61,7 +61,7 @@ export async function buildPackages({ vsix = false } = {}) {
     }),
   ]);
   if (vsix) {
-    execFileSync(process.execPath, [join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--out', join(dist, 'open-token-0.1.0.vsix')], { cwd: vscode, stdio: 'inherit' });
+    execFileSync(process.execPath, [join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--out', join(dist, 'open-token-0.7.0.vsix')], { cwd: vscode, stdio: 'inherit' });
   }
   return { dist, codex, marketplace, vscode };
 }

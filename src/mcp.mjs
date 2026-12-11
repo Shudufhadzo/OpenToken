@@ -8,7 +8,7 @@ import { createService, dispatch } from './service.mjs';
 
 const uri = 'ui://open-token/dashboard.html';
 const service = createService();
-const server = new McpServer({ name: 'open-token', version: '0.1.0' });
+const server = new McpServer({ name: 'open-token', version: '0.7.0' });
 
 registerAppResource(server, 'OpenToken dashboard', uri, {}, async () => ({
   contents: [{
@@ -27,9 +27,9 @@ registerAppTool(server, 'opentoken_open', {
 }, async () => ({ content: [{ type: 'text', text: 'OpenToken dashboard opened.' }] }));
 
 const definition = {
-  snapshot: { days: z.number().optional(), repo: z.string().optional(), source: z.string().optional(), refresh: z.boolean().optional() },
+  snapshot: { days: z.number().optional(), repo: z.string().optional(), project: z.string().optional(), engineer: z.string().optional(), reuse: z.boolean().optional(), preview: z.boolean().optional(), source: z.string().optional(), refresh: z.boolean().optional() },
   review: { id: z.string(), category: z.string(), title: z.string().optional(), prId: z.string().optional() },
-  configure: { repositories: z.array(z.string()), localEngineer: z.string(), timezone: z.string() },
+  configure: { github: z.enum(['connect', 'disconnect']).optional(), localEngineer: z.string().optional(), timezone: z.string().optional() },
 };
 for (const [action, inputSchema] of Object.entries(definition)) {
   registerAppTool(server, `opentoken_${action}`, {

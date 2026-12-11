@@ -22,6 +22,10 @@ public sealed partial class MainWindow
             await Task.Delay(250);
             Require(tray.IsRegistered, "Windows did not register the OpenToken icon.");
             var initialBounds = tray.Bounds();
+            // A real sync may outlast foreground ownership. Finish it before
+            // opening the popup so the focus checks only cover UI transitions.
+            await RefreshAsync();
+            var live = data ?? throw new InvalidOperationException(StatusLabel.Text);
             var areaUnderPopup = GetDisplayArea().WorkArea;
             backdrop = new Window { Title = "OpenToken foreground verification" };
             backdrop.Content = new Grid();
@@ -66,8 +70,6 @@ public sealed partial class MainWindow
             Require(position.X >= work.X && position.Y >= work.Y && position.X + size.Width <= work.X + work.Width
                 && position.Y + size.Height <= work.Y + work.Height, "The popup extends outside the taskbar monitor's work area.");
 
-            await RefreshAsync();
-            var live = data ?? throw new InvalidOperationException(StatusLabel.Text);
             Require(TrendTokens.Text == Compact(live.Totals.Tokens), "The native metric label does not match the collector.");
             Require(BrandMark.Source is BitmapImage { PixelWidth: > 0 }, "The new OpenToken logo did not load.");
             await RenderPreview(Path.ChangeExtension(reportPath, ".png"));
@@ -75,7 +77,16 @@ public sealed partial class MainWindow
             var snapshot = JsonSerializer.Deserialize<Dashboard>(await File.ReadAllTextAsync(Path.Combine(fixtureRoot, "snapshot.json")), new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 ?? throw new InvalidOperationException("The test fixture could not be read.");
             data = snapshot;
+            StatusLabel.Text = "Sample data";
             Render(snapshot);
+            await Task.Delay(160);
+            Require(Choice(TrendMetric) == "work" && TrendLegend.Children.Count == 2 && Distribution.Children.Count == 2
+                && OverviewMetrics.Children.Count == 4 && PeriodRows.Children.Count == 3 && NextReview.Visibility == Visibility.Visible,
+                "The compact productivity charts or review action were missing.");
+            await RenderPreview(Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-overview-tray.png"));
+            ReviewNext(NextReview, new RoutedEventArgs());
+            Require(selectedTask?.Id == snapshot.Insights.ReviewId && section == "tasks", "Review action opened the wrong task.");
+            CloseReview();
             Sections.SelectedItem = EngineersTab;
             await Task.Delay(250);
             Require(section == "engineers" && ProjectRows.Children.Count >= 2 && EditorCostRows.Children.Count >= 2
@@ -127,6 +138,10 @@ public sealed partial class MainWindow
             var reviewed = await isolatedCollector.Request<Dashboard>("snapshot", new { days = 7 });
             Require(reviewed.Tasks.Single(item => item.Id == review.Id).Category == "waste", "The native review failed to save in the isolated test store.");
 
+            // A focus change during the asynchronous review can dismiss the
+            // flyout. Start the explicit hide test from a verified open state.
+            if (!visible) ShowPanel();
+            Require(visible && IsWindowVisible(hwnd) && tray.IsRegistered, "Tray was not visible before the hide action.");
             tray.ExerciseSelection();
             await Task.Delay(200);
             Require(!IsWindowVisible(hwnd) && tray.IsRegistered, "The popup did not hide while leaving the tray icon registered.");
@@ -136,17 +151,19 @@ public sealed partial class MainWindow
 
             var insightFixture = JsonSerializer.Deserialize<Dashboard>(await File.ReadAllTextAsync(Path.Combine(fixtureRoot, "insights.json")),
                 new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? throw new InvalidOperationException("Missing insights fixture.");
-            await VerifyDashboardAsync(reportPath, snapshot, insightFixture, tray);
+            await VerifyDashboardAsync(reportPath, snapshot, insightFixture, tray, fixtureRoot);
 
             await File.WriteAllTextAsync(reportPath, JsonSerializer.Serialize(new
             {
                 passed = true, registeredInWindowsShell = true, iconBoundsReported = initialBounds.HasValue,
                 clickMessageOpensHidesAndReopens = true, area = new { x = position.X, y = position.Y, width = size.Width, height = size.Height },
                 aboveCompetingTopmostWindow = true, foregroundFocus = focusedOnOpen, focusDismissal = focusedOnOpen, outsideClickFallback = true,
-                aggregateChartFirst = true, nativeProjectFilterVerified = true,
+                aggregateChartFirst = true, nativeProjectFilterVerified = true, productivityVerified = true, engineerFilterVerified = true,
                 reviewPassed = true, brandLoaded = true, analyticsRendered = true, liveCollectorResponded = true,
                 desktopWindowVerified = true, desktopResponsiveLayoutVerified = true, desktopAndTrayCoexist = true,
                 resetAndEfficiencyChartsVerified = true, observedResetMeters = live.Resets?.Length ?? 0,
+                githubLinked = !string.IsNullOrEmpty(live.Settings.GithubLogin), githubIncomplete = live.GithubPartial,
+                liveMerges = live.Merged, livePushes = live.PushCount, localLoginMatches = live.Settings.GithubLogin == live.Settings.LocalEngineer,
                 liveTokenCount = live.Totals.Tokens, liveEditorCompletions = live.Completed, liveProjects = live.Projects.Length,
             }));
         }
@@ -158,7 +175,7 @@ public sealed partial class MainWindow
         finally { backdrop?.Close(); app.Close(); }
     }
 
-    private async Task VerifyDashboardAsync(string reportPath, Dashboard snapshot, Dashboard insightFixture, NotificationIcon icon)
+    private async Task VerifyDashboardAsync(string reportPath, Dashboard snapshot, Dashboard insightFixture, NotificationIcon icon, string fixtureRoot)
     {
         var dashboard = app.OpenDashboard(verifying: true) ?? throw new InvalidOperationException("The dashboard did not open.");
         Require(dashboard.AppWindow.Presenter is OverlappedPresenter
@@ -174,12 +191,48 @@ public sealed partial class MainWindow
             && dashboard.TrendPlot.Height > TrendPlot.Height && dashboard.TrendPlot.ActualWidth > TrendPlot.ActualWidth,
             "The desktop window did not render its larger live chart.");
         var output = Path.GetDirectoryName(reportPath)!;
+        if (dashboard.data?.Settings.GithubLogin is { Length: > 0 } login)
+        {
+            Require(dashboard.IdentityLabel.Text == $"@{login}" && dashboard.data.Settings.LocalEngineer == login,
+                "The linked GitHub account did not replace the local display name.");
+            dashboard.Sections.SelectedItem = dashboard.SourcesTab;
+            Require(dashboard.AccountName.Text == $"@{login}" && dashboard.DisconnectButton.Visibility == Visibility.Visible
+                && dashboard.EngineerField.Visibility == Visibility.Collapsed, "Sources did not show the linked account.");
+            dashboard.Sections.SelectedItem = dashboard.OverviewTab;
+            await Task.Delay(180);
+        }
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-dashboard.png"));
         dashboard.Sections.SelectedItem = dashboard.InsightsTab;
         await Task.Delay(250);
         if (dashboard.data?.Resets is { Length: > 0 })
             await dashboard.RenderPreview(Path.Combine(output, "opentoken-resets.png"));
 
+        dashboard.data = snapshot;
+        dashboard.StatusLabel.Text = "Sample data";
+        dashboard.Render(snapshot);
+        dashboard.Sections.SelectedItem = dashboard.OverviewTab;
+        await Task.Delay(250);
+        Require(dashboard.OverviewMetrics.Children.Count == 4 && dashboard.Distribution.Children.Count == 2
+            && dashboard.TrendLegend.Children.Count == 2 && dashboard.PeriodRows.Children.Count == 3,
+            "Productivity metrics, daily delivery and project split must all be visible.");
+        await dashboard.RenderPreview(Path.Combine(output, "opentoken-productivity.png"));
+        var bars = dashboard.TrendPlot.Children.Count;
+        dashboard.trendDay = 2;
+        dashboard.UpdateDayDetail();
+        Require(dashboard.TrendDetail.Text.Contains(ShortDate(snapshot.Daily[2].Date!)) && dashboard.TrendPlot.Children.Count == bars
+            && dashboard.dayHighlight?.Visibility == Visibility.Visible, "Inspecting a day failed.");
+        dashboard.validationCollector = new Collector(fixtureRoot);
+        var person = snapshot.Engineers.First(row => row.Completed > 0);
+        dashboard.PersonBox.SelectedItem = dashboard.PersonBox.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == person.Label);
+        for (var i = 0; i < 60 && !dashboard.RefreshButton.IsEnabled; i++) await Task.Delay(100);
+        Require(dashboard.data?.Engineers.Length == 1 && dashboard.data.Engineers[0].Label == person.Label
+            && dashboard.data.Completed == person.Completed && dashboard.data.Totals.Tokens == person.Tokens,
+            "Global engineer selection did not scope task counts and token usage.");
+        dashboard.validationCollector.Dispose();
+        dashboard.validationCollector = null;
+        dashboard.changingFilters = true;
+        dashboard.PersonBox.SelectedIndex = 0;
+        dashboard.changingFilters = false;
         dashboard.data = snapshot;
         dashboard.Render(snapshot);
         dashboard.Sections.SelectedItem = dashboard.EngineersTab;
@@ -193,7 +246,7 @@ public sealed partial class MainWindow
         dashboard.AppWindow.Resize(new SizeInt32(presenter.PreferredMinimumWidth ?? 480, originalSize.Height));
         await Task.Delay(250);
         Require(!dashboard.wideDashboard && dashboard.EngineeringCards.ColumnDefinitions.Count == 1
-            && Grid.GetRow(dashboard.ProjectBox) == 0 && Grid.GetRow(dashboard.TrendMetric) == 1,
+            && Grid.GetRow(dashboard.ProjectBox) == 0 && Grid.GetRow(dashboard.PersonBox) == 1 && dashboard.OverviewCharts.ColumnDefinitions.Count == 1,
             "The reports and chart filters did not stack at narrow desktop widths.");
         dashboard.AppWindow.Resize(originalSize);
         await Task.Delay(250);
@@ -208,7 +261,7 @@ public sealed partial class MainWindow
         dashboard.Render(insightFixture);
         await Task.Delay(220);
         Require(dashboard.InsightCards.Children.Count == 3 && dashboard.ResetWindowBox.Items.Count == 2
-            && dashboard.InsightProjectBox.Items.Count > 1 && dashboard.TrendCard.Visibility == Visibility.Collapsed,
+            && dashboard.ProjectBox.Items.Count > 1 && dashboard.TrendCard.Visibility == Visibility.Collapsed,
             "The reset windows and their charts did not load in the desktop Insights view.");
         var earlier = insightFixture.Resets![0].Windows[0];
         dashboard.ChooseResetBar(WindowId(earlier));
@@ -217,12 +270,9 @@ public sealed partial class MainWindow
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-reset-layout.png"));
         dashboard.InsightTabs.SelectedItem = dashboard.EfficiencyTab;
         await Task.Delay(220);
-        Require(dashboard.InsightCards.Children.Count == 3 && dashboard.EfficiencyPersonBox.Items.Count >= 5,
-            "The benchmark cost, throughput and model charts did not render.");
-        dashboard.EfficiencyPersonBox.SelectedItem = dashboard.EfficiencyPersonBox.Items.OfType<ComboBoxItem>()
-            .Single(item => (string)item.Tag == "Mira");
-        Require(Choice(dashboard.EfficiencyPersonBox) == "Mira" && dashboard.InsightCards.Children.Count == 3, "The engineer filter did not update Insights.");
-        dashboard.EfficiencyPersonBox.SelectedIndex = 0;
+        Require(dashboard.InsightCards.Children.Count == 3 && dashboard.PersonBox.Items.Count >= 5
+            && dashboard.PersonBox.Items.OfType<ComboBoxItem>().Any(item => (string)item.Tag == "Mira"),
+            "The comparison charts and global engineer choices did not render.");
         await Task.Delay(160);
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-efficiency-layout.png"));
 
