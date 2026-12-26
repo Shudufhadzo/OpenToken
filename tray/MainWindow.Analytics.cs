@@ -30,7 +30,7 @@ public sealed partial class MainWindow
             EngineerOutputChart.Children.Add(legend);
         }
         Fill(EngineerRows, snapshot.Engineers.Take(engineerLimit).Select(engineer => Row(engineer.Label,
-            $"{engineer.Completed:N0} editor tasks · {engineer.Merged:N0} merged · {engineer.Pushes:N0} pushes · {Compact(engineer.Tokens)} tokens",
+            $"{engineer.Completed:N0} editor tasks · {engineer.Merged:N0} merged · {(snapshot.GithubPushUnavailable || snapshot.GithubPending ? "—" : engineer.Pushes.ToString("N0"))} pushes · {Compact(engineer.Tokens)} tokens",
             engineer.PricedTokens > 0 ? Currency(engineer.Cost) : "—")), "No engineer activity in this selection.");
         MoreEngineers.Visibility = More(engineerLimit, snapshot.Engineers.Length);
     }

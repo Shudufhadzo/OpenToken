@@ -2,9 +2,11 @@ using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using System.Globalization;
 using Windows.Foundation;
+using Windows.System;
 using Windows.UI;
 
 namespace OpenToken;
@@ -50,8 +52,117 @@ public sealed partial class MainWindow
         InsightCards.Children.Clear();
         var resets = insight == "resets";
         ResetFilters.Visibility = resets ? Visibility.Visible : Visibility.Collapsed;
+        UsageCard.Visibility = insight == "usage" ? Visibility.Visible : Visibility.Collapsed;
         if (resets) RenderResets(snapshot);
+        else if (insight == "usage") RenderUsage(snapshot);
         else RenderEfficiency(snapshot.Efficiency);
+    }
+
+    private static readonly Brush OutputAccent = new SolidColorBrush(ColorHelper.FromArgb(255, 255, 203, 107));
+    private int usageDay;
+    private Border? usageHighlight;
+
+    private void RenderUsage(Dashboard snapshot)
+    {
+        var totals = snapshot.Totals;
+        var hasUsage = totals.Tokens > 0;
+        UsageCard.Background = HeroSurface;
+        UsagePlot.Height = wideDashboard ? 194 : 142;
+        UsageFocus.Visibility = UsageLegend.Visibility = hasUsage ? Visibility.Visible : Visibility.Collapsed;
+        UsageLegend.Children.Clear();
+        if (hasUsage)
+        {
+            var cache = totals.Input > 0 ? $"{(double)totals.Cached / totals.Input:P1} of input cached" : "No input recorded";
+            UsageSummary.Text = $"{Compact(totals.Tokens)} tokens · {cache}";
+            UsageLegend.Children.Add(KeyLabel($"Other input  {Compact(totals.Input - totals.Cached)}", Mint));
+            UsageLegend.Children.Add(KeyLabel($"Cached  {Compact(totals.Cached)}", Lilac));
+            UsageLegend.Children.Add(KeyLabel($"Output  {Compact(totals.Output)}", OutputAccent));
+            usageDay = Array.FindLastIndex(snapshot.Daily, day => day.Tokens > 0);
+            DrawUsageDays();
+        }
+        else
+        {
+            UsagePlot.Children.Clear();
+            UsageSummary.Text = "No recorded tokens";
+            UsageDetail.Text = "Try another period, project, source or engineer.";
+        }
+
+        var reports = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        var sizes = snapshot.TaskSizes;
+        var histogram = new StackPanel { Spacing = 9 };
+        if (sizes.Count > 0)
+        {
+            var stats = new Grid { ColumnSpacing = 6 };
+            foreach (var (label, value) in new (string, double?)[]
+                { ("Median", sizes.Median), ("90th percentile", sizes.P90), ("Largest", sizes.Max) })
+            {
+                var stat = new StackPanel();
+                stat.Children.Add(Caption(label));
+                var number = InsightNumber(value is double amount ? Compact(amount) : "—");
+                number.FontSize = 20;
+                ToolTipService.SetToolTip(number, $"{value:#,##0.##} tokens");
+                stat.Children.Add(number);
+                stats.Children.Add(stat);
+            }
+            ArrangeCards(stats, 3);
+            histogram.Children.Add(stats);
+            var bands = new StackPanel { Spacing = 7 };
+            histogram.Children.Add(Caption("Task count and share of completed-task tokens"));
+            DrawRank(bands, sizes.Bands.Select(band => new Rank(band.Label, band.Count, TokenShare: band.TokenShare)).ToArray(),
+                count => count.ToString("N0"), UsageAccent);
+            histogram.Children.Add(bands);
+        }
+        else histogram.Children.Add(Caption("No completed tasks with recorded usage."));
+        reports.Children.Add(InsightCard("Tokens per completed task", histogram,
+            Caption($"{sizes.Count:N0} of {snapshot.Completed:N0} tasks had usage in this period through completion.")));
+
+        var models = new StackPanel { Spacing = 7 };
+        if (hasUsage) models.Children.Add(Caption($"{(double)totals.PricedTokens / totals.Tokens:P1} of all tokens priced"));
+        foreach (var model in snapshot.Models.Where(model => model.Tokens > 0))
+        {
+            var share = (double)model.Tokens / totals.Tokens;
+            var coverage = model.PricedTokens == 0 ? "Unpriced" : model.PricedTokens == model.Tokens
+                ? "Fully priced" : $"Partial · {(double)model.PricedTokens / model.Tokens:P1} priced";
+            var cost = model.PricedTokens > 0 ? ChartCost(model.Cost) : "—";
+            models.Children.Add(Row(model.Label, $"{model.Tokens:N0} tokens · {coverage}", $"{share:P1}  ·  {cost}"));
+            models.Children.Add(Track(share, DeliveryAccent));
+        }
+        if (models.Children.Count == 0) models.Children.Add(Caption("No models with usage in this selection."));
+        reports.Children.Add(InsightCard("Token share by model", models,
+            Caption("Estimated USD costs include only tokens with a known price.")));
+        ArrangeCards(reports, wideDashboard ? 2 : 1);
+        InsightCards.Children.Add(reports);
+    }
+
+    private void UsageResized(object sender, SizeChangedEventArgs args) => DrawUsageDays();
+
+    private void DrawUsageDays()
+    {
+        if (insight != "usage" || data is null || data.Totals.Tokens == 0 || UsagePlot.ActualWidth < 100) return;
+        usageHighlight = DrawDaily(UsagePlot, data.Daily, data.Daily.Select(day => (double?)day.Tokens).ToArray(),
+            null, Compact, Mint, Lilac, InspectUsageDay, firstLabel: "tokens", outputColor: OutputAccent);
+        InspectUsageDay(usageDay);
+    }
+
+    private static string UsageDayText(DailyMetrics day) =>
+        $"{ShortDate(day.Date!)} · {day.Tokens:N0} tokens · {day.Input - day.Cached:N0} other input · {day.Cached:N0} cached · {day.Output:N0} output";
+
+    private void InspectUsageDay(int index)
+    {
+        if (data is null || data.Daily.Length == 0) return;
+        usageDay = Math.Clamp(index, 0, data.Daily.Length - 1);
+        UsageDetail.Text = UsageDayText(data.Daily[usageDay]);
+        AutomationProperties.SetName(UsageFocus, $"Daily token mix. {UsageDetail.Text}. Use left and right arrows to inspect days.");
+        if (usageHighlight is null) return;
+        usageHighlight.Visibility = Visibility.Visible;
+        Canvas.SetLeft(usageHighlight, 52 + usageDay * usageHighlight.Width);
+    }
+
+    private void ReadUsageDay(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not VirtualKey.Left and not VirtualKey.Right) return;
+        InspectUsageDay(usageDay + (args.Key == VirtualKey.Right ? 1 : -1));
+        args.Handled = true;
     }
 
     private void RenderResets(Dashboard snapshot)

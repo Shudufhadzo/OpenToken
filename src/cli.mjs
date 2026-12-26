@@ -23,10 +23,16 @@ try {
     console.log(JSON.stringify({
       range: result.dates, tokens: result.totals.tokens, pricedTokens: result.totals.pricedTokens,
       estimatedCost: result.totals.pricedTokens ? result.totals.cost : null, averagePricePerMillion: result.pricedPerMillion,
-      completed: result.completed, merged: result.merged, pushes: result.pushCount, sources: result.sourcesStatus,
+      completed: result.completed, merged: result.merged, pushes: result.githubPushUnavailable ? null : result.pushCount, sources: result.sourcesStatus,
+      account: { live: result.account.live, blocked: result.account.blocked,
+        windows: result.account.windows.map(w => ({ minutes: w.minutes, leftPercent: 100 - w.used,
+          resetsAt: new Date(w.end).toISOString(), observedAt: new Date(w.at).toISOString() })),
+        lifetimeTokens: result.account.lifetime, streak: result.account.streak },
+      medianMs: result.activity.medianMs, turnsPerHour: result.activity.turnsPerHour, interrupted: result.activity.interrupted,
+      openPRs: result.github.current ? result.github.open : null, githubPartial: result.githubPartial, pushPartial: result.githubPushPartial,
     }, null, 2));
   } else {
-    console.log('Usage: npm run opentoken -- link-github | unlink-github | import <events.json> | complete <title> [owner/repo] [taskId] [source] | summary [7|30|90]');
+    console.log('Usage: npm run opentoken -- link-github | unlink-github | import <events.json> | complete <title> [owner/repo] [taskId] [source] | summary [1|7|30|90]');
     if (command && command !== '--help') process.exitCode = 1;
   }
 } catch (error) {

@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createCodexReader } from './codex.mjs';
+import { readAccount, withLocalLimits } from './account.mjs';
 import { fromOtlp, idFor, normalizeEvent, repository, reviewOptions, text } from './events.mjs';
 import { readGitHub, readAccountActivity, signedInAccount } from './github.mjs';
 import { summarize } from './metrics.mjs';
@@ -32,7 +33,8 @@ async function readRecords(directory) {
   return Promise.all(files.filter((name) => name.endsWith('.json')).map((name) => getJson(join(directory, name), null)));
 }
 
-export function createService({ root = dataRoot(), clock = Date.now, github = readGitHub, accountActivity = readAccountActivity, identify = signedInAccount } = {}) {
+export function createService({ root = dataRoot(), clock = Date.now, github = readGitHub, accountActivity = readAccountActivity,
+  identify = signedInAccount, accountReader = !process.env.OPENTOKEN_HOME && root === dataRoot() ? readAccount : null } = {}) {
   const readCodex = createCodexReader(join(root, 'codex-index'));
   const githubCache = new Map();
   const rawSettings = async () => ({ ...settingsDefaults(), ...await getJson(join(root, 'settings.json'), {}) });
@@ -45,6 +47,16 @@ export function createService({ root = dataRoot(), clock = Date.now, github = re
   });
   const readSettings = async () => effective(await rawSettings());
   const pendingLocal = new Map();
+  let accountCache;
+  function getAccount(settings, now, refresh) {
+    if (!accountReader || settings.codexRoot !== settingsDefaults().codexRoot) return Promise.resolve(null);
+    if (accountCache && (!accountCache.ready || (!refresh && now - accountCache.at < 60_000))) return accountCache.promise;
+    const entry = { at: now, ready: false };
+    entry.promise = Promise.resolve().then(() => accountReader()).catch(() => null)
+      .finally(() => { entry.ready = true; });
+    accountCache = entry;
+    return entry.promise;
+  }
   let recent, expiry, revision = 0;
   function invalidate() {
     clearTimeout(expiry);
@@ -73,19 +85,22 @@ export function createService({ root = dataRoot(), clock = Date.now, github = re
 
   async function collect(settings, now, days) {
     const reviews = (await readRecords(join(root, 'reviews'))).filter(Boolean);
-    const history = (settings.githubAccount || settings.repositories.length) && reviews.some((review) => review.prId) ? 91 : days + 1;
+    const history = (settings.githubAccount || settings.repositories.length) && reviews.some((review) => review.prId) ? 91 : Math.max(8, days + 1);
     const cutoff = now - history * 86_400_000;
-    const local = readCodex(settings.codexRoot, cutoff, settings.localEngineer)
+    const archive = settings.includeArchived !== false && settings.codexRoot === settingsDefaults().codexRoot
+      ? join(settings.codexRoot, '..', 'archived_sessions') : undefined;
+    const local = readCodex(settings.codexRoot, cutoff, settings.localEngineer, now, archive)
       .catch(() => ({ events: [], readFiles: 0, skipped: 0, error: 'Could not read the configured Codex sessions directory.' }));
     const [codex, imports] = await Promise.all([local, readRecords(join(root, 'imports'))]);
-    const distinct = new Map();
-    for (const event of codex.events) distinct.set(event.id, event);
+    const distinct = imports.length ? new Map() : null;
+    if (distinct) for (const event of codex.events) distinct.set(event.id, event);
     const aliases = new Set(['local engineer', 'local user', 'you', settings.localEngineer.toLowerCase()]);
     for (const batch of imports) for (const event of batch ?? []) {
       const local = settings.githubAccount && aliases.has(event.engineer?.toLowerCase());
       distinct.set(event.id, local ? { ...event, engineer: settings.localEngineer } : event);
     }
-    return { codex, limits: codex.limits ?? [], events: [...distinct.values()], reviews: Object.fromEntries(reviews.map((review) => [review.id, review])) };
+    return { codex, limits: codex.limits ?? [], events: distinct ? [...distinct.values()] : codex.events,
+      reviews: Object.fromEntries(reviews.map((review) => [review.id, review])) };
   }
 
   async function getGithub(settings, now, days, refresh) {
@@ -98,7 +113,7 @@ export function createService({ root = dataRoot(), clock = Date.now, github = re
       if (cached?.window >= window && (!cached.complete || (!refresh && now - cached.at < 3 * 60_000))) return cached.promise;
       const entry = { at: now, window, complete: false };
       entry.promise = (account ? accountActivity(account, cutoff) : github(repo, cutoff))
-        .catch(() => ({ pullRequests: [], pushes: [], errors: ['GitHub sync failed.'] }))
+        .catch(() => ({ pullRequests: [], pushes: [], pushUnavailable: true, errors: ['GitHub sync failed.'] }))
         .then((result) => { entry.complete = true; return { repository: repo, ...result }; });
       githubCache.set(repo, entry);
       return entry.promise;
@@ -107,13 +122,13 @@ export function createService({ root = dataRoot(), clock = Date.now, github = re
 
   async function dashboard(options = {}) {
     const now = clock();
-    const days = [7, 30, 90].includes(Number(options.days)) ? Number(options.days) : 7;
+    const days = [1, 7, 30, 90].includes(Number(options.days)) ? Number(options.days) : 7;
     const settings = await readSettings();
     const repo = repository(options.repo);
     const source = text(options.source, 60);
     const project = text(options.project, 500);
     const engineer = text(options.engineer, 80);
-    const key = JSON.stringify([days, settings.localEngineer, settings.codexRoot, settings.githubAccount?.id, settings.repositories]);
+    const key = JSON.stringify([Math.max(7, days), settings.localEngineer, settings.codexRoot, settings.includeArchived, settings.githubAccount?.id, settings.repositories]);
     const reuse = options.reuse === true && !options.refresh && recent?.key === key && now - recent.at < 30_000;
     if (!reuse && !pendingLocal.has(key)) {
       const generation = revision;
@@ -128,22 +143,41 @@ export function createService({ root = dataRoot(), clock = Date.now, github = re
       }).finally(() => { if (generation === revision) pendingLocal.delete(key); });
       pendingLocal.set(key, collecting);
     }
+    const account = getAccount(settings, now, options.refresh === true);
     const sync = getGithub(settings, now, days, options.refresh === true);
     const local = await (reuse ? recent.result : pendingLocal.get(key));
     // Give slow accounts a local first paint. The follow-up joins this same sync.
-    const rows = options.preview ? await Promise.race([sync, new Promise(resolve => setImmediate(() => resolve(null)))]) : await sync;
+    const preview = p => options.preview ? Promise.race([p, new Promise(resolve => setImmediate(() => resolve(null)))]) : p;
+    const [rows, profile] = await Promise.all([preview(sync), preview(account)]);
     const githubData = rows ?? [];
     const pullRequests = githubData.flatMap((item) => item.pullRequests);
     const pushes = githubData.flatMap((item) => item.pushes);
+    const summary = summarize({ ...local, pullRequests, pushes, settings, days, now, repo, source, project, engineer,
+      openPulls: githubData[0]?.openPulls, openCount: githubData[0]?.openCount, contributions: githubData[0]?.contributions });
+    const accountData = withLocalLimits(profile, local.limits, now);
+    const pushFeeds = settings.githubAccount ? githubData : githubData.filter(item =>
+      (!repo || repo === item.repository) && (!project || project === `repo:${item.repository}`));
+    const pushUnavailable = pushFeeds.length > 0 && pushFeeds.every(item => item.pushUnavailable);
+    const pushPartial = item => item.pushUnavailable || !!settings.githubAccount && (days > 30 || (item.pushCutoff &&
+      new Date(item.pushCutoff).toLocaleDateString('en-CA', { timeZone: settings.timezone }) >= summary.dates[0]));
     return {
-      ...summarize({ ...local, pullRequests, pushes, settings, days, now, repo, source, project, engineer }),
+      ...summary,
+      account: accountData,
+      accountPending: options.preview === true && !profile && !!accountCache,
       githubPending: rows === null,
       githubPartial: githubData.some(item => item.errors.length > 0),
+      githubPushUnavailable: pushUnavailable,
+      githubPushPartial: !pushUnavailable && pushFeeds.some(pushPartial),
       settings: publicSettings(settings), generatedAt: new Date(now).toISOString(),
       sourcesStatus: [
-        { label: 'Codex', detail: local.codex.error || `${local.codex.readFiles} recent session files read${local.codex.skipped ? ` · ${local.codex.skipped} skipped` : ''}` },
+        { label: 'Codex', detail: local.codex.error || [
+          `${local.codex.readFiles} session files`, `${local.codex.compressedFiles} compressed`,
+          local.codex.archivedFiles && `${local.codex.archivedFiles} archived`, local.codex.skipped && `${local.codex.skipped} skipped`,
+        ].filter(Boolean).join(' · ') },
+        { label: 'Codex account', detail: accountData.live ? 'Signed in · Current limits' : accountData.lifetime != null ? 'Activity available' : 'Local records only' },
         { label: 'IDE / OTLP imports', detail: `${local.events.filter((event) => !event.session).length} imported events` },
-        ...githubData.map((item) => ({ label: item.repository, detail: item.errors.length ? item.errors.join(' ') : [item.pullRequests.length, 'PRs and', item.pushes.length, 'pushes synced before filtering'].join(' ') })),
+        ...githubData.map((item) => ({ label: item.repository, detail: item.errors.length ? item.errors.join(' ') :
+          `${item.pullRequests.length} PRs · ${item.pushes.length} pushes before filters${pushPartial(item) ? ' · Push history limited' : ''}` })),
       ],
     };
   }

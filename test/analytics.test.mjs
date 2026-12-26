@@ -47,6 +47,71 @@ const analyze = (data) => summarize({
   now, days: 7, settings: { timezone: 'UTC', repositories: ['owner/api'] }, events: [], pullRequests: [], pushes: [], reviews: {}, ...data,
 });
 
+test('daily token mix reconciles with models and selection, including partial prices and local midnight', () => {
+  const events = [
+    event('first', { at: at(-17), model: 'A', cost: 0 }),
+    event('next', { at: at(-16), model: 'A', cached: 55, cost: undefined }),
+    event('next', { at: at(-15), model: 'B', input: 0, cached: 0, output: 500, cost: 1 }),
+    event('next', { type: 'completed' }),
+    event('other', { engineer: 'lee' }),
+    event('other', { source: 'Other' }),
+    event('other', { repository: 'owner/docs' }),
+  ];
+  for (const days of [7, 30, 90]) {
+    const report = analyze({ days, events, engineer: 'ada', source: 'IDE', project: 'repo:owner/api',
+      settings: { timezone: 'Africa/Johannesburg', repositories: [] } });
+    assert.equal(report.daily.length, days);
+    assert.equal(report.daily.at(-2).estimatedCost, 0);
+    assert.equal(report.daily.at(-1).estimatedCost, 1);
+    assert.deepEqual(report.daily.slice(-2).map(d => [d.input - d.cached, d.cached, d.output]), [[65, 35, 20], [45, 55, 520]]);
+    assert.deepEqual(report.models.map(m => [m.label, m.tokens, m.pricedTokens]), [['B', 500, 500], ['A', 240, 120]]);
+    for (const field of ['tokens', 'input', 'output', 'cached', 'pricedTokens']) {
+      assert.equal(report.daily.reduce((sum, d) => sum + d[field], 0), report.totals[field]);
+      assert.equal(report.dailySummary[field], report.totals[field]);
+    }
+    assert.equal(report.taskSizes.median, 620);
+  }
+});
+
+test('task sizes use only observed usage through completion and keep missing usage distinct from zero', () => {
+  const events = [
+    event('split', { at: at(-240) }), event('split', { at: at(-24) }), event('split', { cost: undefined }),
+    event('split', { type: 'completed' }), event('split', { type: 'completed' }), event('split', { at: at(-1) }),
+    event('small', { input: 81 }), event('small', { type: 'completed' }),
+    event('pending'), event('no-usage', { type: 'completed' }), event(''),
+  ];
+  const report = analyze({ events });
+  assert.equal(report.completed, 3);
+  assert.equal(report.taskSizes.count, 2);
+  assert.equal(report.taskSizes.median, 170.5);
+  assert.equal(report.taskSizes.p90, 240);
+  assert.equal(report.taskSizes.max, 240);
+  assert.equal(report.taskSizes.bands.reduce((sum, b) => sum + b.tokens, 0), report.dailySummary.taskTokens);
+  const missing = analyze({ events: [event('alone', { type: 'completed' })] });
+  assert.deepEqual(missing.taskSizes, { count: 0, median: null, p90: null, max: null, bands: [] });
+});
+
+test('task size bands include boundary values once and resist outliers, with a nearest-rank P90', () => {
+  const sizes = [1_000_000, 100, 101, 150, 200, 200, 201, 300, 301, 400];
+  const events = sizes.flatMap((input, i) => [
+    event(String(i), { input, output: 0 }), event(String(i), { type: 'completed' }),
+  ]);
+  const { taskSizes } = analyze({ events });
+  assert.equal(taskSizes.median, 200.5);
+  assert.equal(taskSizes.p90, 400);
+  assert.equal(taskSizes.max, 1_000_000);
+  assert.equal(taskSizes.bands.at(-1).tokenShare, 1_000_000 / 1_001_953);
+  assert.deepEqual(taskSizes.bands.map(b => [b.count, b.tokens]), [[1, 100], [4, 651], [2, 501], [2, 701], [1, 1_000_000]]);
+});
+
+test('a legacy cache delta cannot produce negative other input or inflate token counts', () => {
+  const report = analyze({ events: [event('legacy', { input: 25, cached: 80, cost: undefined })] });
+  assert.equal(report.totals.cached, 25);
+  assert.equal(report.daily.at(-1).cached, 25);
+  assert.equal(report.totals.tokens, 45);
+  assert.equal(report.daily.at(-1).estimatedCost, null);
+});
+
 test('project rankings keep all tokens, leading projects and missing project attribution', () => {
   const result = analyze({
     events: [

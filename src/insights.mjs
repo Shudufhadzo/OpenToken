@@ -7,6 +7,37 @@ const ratePerMillion = (cost, tokens) => tokens ? cost * million / tokens : null
 const usage = () => ({ tokens: 0, priced: 0, cost: 0, completed: new Set() });
 const keyOf = (event) => event.model?.toLowerCase() || 'Unknown model';
 
+const compactTokens = new Intl.NumberFormat('en', { notation: 'compact', maximumSignificantDigits: 4 });
+
+// Scale the bands to the typical task, so a single large task cannot flatten the chart.
+export function taskSizeDistribution(sizes) {
+  const count = sizes.length;
+  if (!count) return { count, median: null, p90: null, max: null, bands: [] };
+  sizes.sort((a, b) => a - b);
+  const median = (sizes[Math.floor((count - 1) / 2)] + sizes[Math.floor(count / 2)]) / 2;
+  const p90 = sizes[Math.ceil(count * 0.9) - 1];
+  const target = Math.max(1, median / 2);
+  const scale = 10 ** Math.floor(Math.log10(target));
+  const step = [1, 2, 2.5, 5, 10].map(n => Math.round(n * scale))
+    .reduce((best, n) => Math.abs(n - target) < Math.abs(best - target) ? n : best);
+  const bands = Array.from({ length: 5 }, (_, i) => {
+    const from = compactTokens.format(i * step);
+    const to = compactTokens.format((i + 1) * step);
+    let label = i === 0 ? `≤${to}` : `>${from}–${to}`;
+    if (step === 1) label = to;
+    if (i === 4) label = `>${from}`;
+    return { label, count: 0, tokens: 0 };
+  });
+  const total = sizes.reduce((sum, tokens) => sum + tokens, 0);
+  for (const tokens of sizes) {
+    const band = bands[Math.min(4, Math.ceil(tokens / step) - 1)];
+    band.count++;
+    band.tokens += tokens;
+  }
+  for (const band of bands) band.tokenShare = band.tokens / total;
+  return { count, median, p90, max: sizes.at(-1), bands };
+}
+
 function tally(target, event, cost, completed) {
   const tokens = event.input + event.output;
   target.tokens += tokens;

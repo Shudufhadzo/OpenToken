@@ -56,11 +56,12 @@ export async function seedFixture(root, now = Date.now()) {
     const base = { at, source, engineer, title, repository, taskId: String(i), branch: `task-${i}` };
     const output = Math.round(tokens * 0.12), cached = Math.round(tokens * (0.44 + (i % 3) * 0.06));
     events.push({ ...base, id: `fixture:usage:${i}`, type: 'usage', model: ['gpt-6.2-sol', 'Cursor model', 'Claude Sonnet'][i % 3], input: tokens - output, cached, output, cost: i === 7 ? undefined : tokens / 1e6 * (4.4 + i * 0.16) });
-    if (i !== 4 && i !== 8) events.push({ ...base, id: `fixture:completed:${i}`, type: 'completed' });
+    if (i !== 4 && i !== 8) events.push({ ...base, id: `fixture:completed:${i}`, type: 'completed',
+      durationMs: (i + 2) * 34000, firstMs: (i + 2) * 640 });
     reviews[taskId] = { category };
     if (!number) return;
     const pr = { ...base, id: `github:${repository}#${number}`, number, source: 'GitHub', type: 'pr', status: 'Merged', updatedAt: at, closedAt: at, mergedAt: at, headRepository: repository, url: `https://github.com/${repository}/pull/${number}` };
-    pullRequests.push(pr);
+    pullRequests.push({ ...pr, files: i + 2, additions: 100 + i * 12, deletions: 40, checks: 'SUCCESS', commits: i + 1 });
     pushes.push({ ...base, id: `push:fixture:${i}`, source: 'GitHub', title: `Push to ${base.branch}`, type: 'push' });
     if (i !== 9) reviews[taskId].prId = pr.id;
   });
@@ -77,5 +78,15 @@ export async function seedFixture(root, now = Date.now()) {
   });
   await service.ingest(events);
   await Promise.all(Object.entries(reviews).map(([id, review]) => service.review({ id, ...review })));
-  return service;
+  // Only the isolated UI fixture gets a stand-in account. The real collector
+  // used in the restart checks still reads the empty session folder.
+  return { ...service, async dashboard(options) {
+    const sample = await service.dashboard(options);
+    const at = Date.now();
+    sample.account = { ...sample.account, live: true, streak: 18, best: 42, lifetime: 578300000, peak: 9100000,
+      windows: [{ minutes: 10080, at, end: at + 136000000, used: 38 }],
+      daily: Array.from({ length: 145 }, (_, i) => ({ date: new Date(now - (144 - i) * 86400000).toISOString().slice(0, 10),
+        tokens: i % 7 === 3 ? 0 : Math.floor(Math.abs(Math.sin(i * 3.73)) * 8950000) })) };
+    return sample;
+  } };
 }

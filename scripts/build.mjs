@@ -61,7 +61,7 @@ export async function buildPackages({ vsix = false } = {}) {
     }),
   ]);
   if (vsix) {
-    execFileSync(process.execPath, [join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--out', join(dist, 'open-token-0.7.0.vsix')], { cwd: vscode, stdio: 'inherit' });
+    execFileSync(process.execPath, [join(root, 'node_modules/@vscode/vsce/vsce'), 'package', '--no-dependencies', '--out', join(dist, 'open-token-0.8.0.vsix')], { cwd: vscode, stdio: 'inherit' });
   }
   return { dist, codex, marketplace, vscode };
 }

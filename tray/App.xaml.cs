@@ -74,6 +74,8 @@ public sealed partial class App : Application
         other?.InvalidateData();
     }
 
+    internal void UpdateTrayTip(AccountReport? account) => trayWindow?.UpdateTip(account);
+
     internal void Close()
     {
         if (closing) return;

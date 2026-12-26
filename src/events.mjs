@@ -26,6 +26,13 @@ export function normalizeEvent(row) {
     branch: text(row.branch, 255), model: text(row.model, 100), effort: text(row.effort, 20).toLowerCase(),
   };
   if (type === 'completed' && !event.taskId) throw new Error('A completed event needs a taskId.');
+  if (type === 'completed') {
+    for (const key of ['durationMs', 'firstMs']) {
+      if (row[key] == null) continue;
+      if (!Number.isSafeInteger(row[key]) || row[key] < 0) throw new Error(`${key} must be a non-negative integer.`);
+      event[key] = row[key];
+    }
+  }
   if (type === 'usage') {
     for (const key of ['input', 'cached', 'cacheWrite', 'output']) {
       if (row[key] != null && (!Number.isSafeInteger(row[key]) || row[key] < 0)) throw new Error(`${key} must be a non-negative integer.`);

@@ -6,7 +6,7 @@ namespace OpenToken;
 internal sealed class NotificationIcon : IDisposable
 {
     private const uint CallbackMessage = 0x8001;
-    private const uint Add = 0, Delete = 2, SetVersion = 4;
+    private const uint Add = 0, Modify = 1, Delete = 2, SetVersion = 4;
     private const uint LeftButtonUp = 0x0202, Select = 0x0400, KeySelect = 0x0401, ContextMenu = 0x007b;
     private readonly nint hwnd;
     private readonly Guid identity;
@@ -15,6 +15,7 @@ internal sealed class NotificationIcon : IDisposable
     private readonly SubclassProc procedure;
     private nint icon;
     private bool registered;
+    private string tip = "OpenToken";
     private long lastSelection;
 
     public NotificationIcon(nint hwnd, bool verifying, Action toggle)
@@ -40,8 +41,16 @@ internal sealed class NotificationIcon : IDisposable
     private IconData Data() => new()
     {
         Size = (uint)Marshal.SizeOf<IconData>(), Window = hwnd, Id = 1, Flags = 0xA7,
-        Callback = CallbackMessage, Icon = icon, Name = "OpenToken", Message = "", InfoTitle = "", Identity = identity,
+        Callback = CallbackMessage, Icon = icon, Name = tip, Message = "", InfoTitle = "", Identity = identity,
     };
+
+    internal void SetTip(string value)
+    {
+        if (tip == value || !registered) return;
+        tip = value;
+        var data = Data();
+        ShellNotifyIcon(Modify, ref data);
+    }
 
     private void Register()
     {
