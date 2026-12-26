@@ -26,7 +26,7 @@ public sealed partial class MainWindow
         presenter.PreferredMinimumWidth = Math.Min(width, (int)(480 * scale));
         presenter.PreferredMinimumHeight = Math.Min(height, (int)(440 * scale));
 
-        Layout.Padding = new Thickness(22, 16, 22, 13);
+        Page.Padding = new Thickness(18, 16, 14, 10);
         TrendPlot.Height = 176;
         Layout.SizeChanged += (_, args) => SetDashboardLayout(args.NewSize.Width);
     }
@@ -48,31 +48,26 @@ public sealed partial class MainWindow
         if (wide == wideDashboard) return;
         wideDashboard = wide;
 
-        var padding = wide ? 28 : 22;
-        Layout.Padding = new Thickness(padding, 16, padding, 13);
-        Toolbar.ColumnSpacing = wide ? 16 : 0;
-        Grid.SetRow(Filters, wide ? 0 : 1);
-        Grid.SetColumn(Filters, wide ? 1 : 0);
-        Grid.SetColumnSpan(Filters, wide ? 1 : 2);
-        Filters.Width = wide ? Math.Min(660, width - 494) : double.NaN;
+        Page.Padding = wide ? new Thickness(24, 18, 20, 10) : new Thickness(16, 12, 12, 10);
+        Rail.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        MenuButton.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
+        PageTitle.FontSize = wide ? 26 : 18;
+        DatesLabel.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
         ArrangeOverview();
         TrendPlot.Height = wide ? 194 : 176;
         TrendCard.Padding = new Thickness(wide ? 19 : 14);
         ArrangeCards(TrendSummary, wide ? 4 : 2);
-        if (data is not null && section == "overview") RenderProductivity(data);
         ArrangeCards(TasksView, wide ? 2 : 1);
         ArrangeCards(EngineeringCards, wide ? 2 : 1);
         SourcesView.HorizontalAlignment = wide ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
         SourcesView.MaxWidth = wide ? 720 : double.PositiveInfinity;
-        if (section == "insights" && data is not null) RenderInsights(data);
+        if (ready && data is not null && section != "sources") RenderSection();
     }
 
     private void ArrangeOverview()
     {
         ArrangeCards(Filters, wideDashboard ? 4 : 2);
-        if (wideDashboard) Filters.ColumnDefinitions[0].Width = new GridLength(102);
-        ArrangeCards(OverviewCharts, wideDashboard ? 2 : 1);
-        ArrangeCards(OverviewMetrics, wideDashboard ? 4 : 2);
+        ArrangeCards(OverviewCharts, 1);
         ArrangeCards(Highlights, wideDashboard ? 2 : 1);
         ArrangeCards(Breakdowns, wideDashboard ? 2 : 1);
         UpdateOverviewLayout();
@@ -80,16 +75,8 @@ public sealed partial class MainWindow
 
     private void UpdateOverviewLayout()
     {
-        var overview = section == "overview";
-        OverviewMetrics.Visibility = DistributionCard.Visibility = overview ? Visibility.Visible : Visibility.Collapsed;
-        TrendSummary.Visibility = overview ? Visibility.Collapsed : Visibility.Visible;
-        OverviewCharts.Visibility = TrendCard.Visibility = section is "sources" or "insights" ? Visibility.Collapsed : Visibility.Visible;
-        if (wideDashboard)
-        {
-            OverviewCharts.ColumnDefinitions[0].Width = new GridLength(1.85, GridUnitType.Star);
-            OverviewCharts.ColumnDefinitions[1].Width = overview ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
-        }
-        Grid.SetColumnSpan(TrendCard, wideDashboard && !overview ? 2 : 1);
+        OverviewCharts.Visibility = TrendCard.Visibility = section is "trends" or "engineers"
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static void ArrangeCards(Grid grid, int columns)

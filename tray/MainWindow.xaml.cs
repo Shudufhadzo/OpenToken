@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
         this.compact = compact;
         this.verifying = verifying;
         InitializeComponent();
+        ConfigureNavigation();
         ArrangeOverview();
         TrendCard.Background = HeroSurface;
         ArrangeCards(TasksView, 1);
@@ -65,6 +66,8 @@ public sealed partial class MainWindow : Window
         }
         ready = true;
         SetFilters();
+        RenderSection();
+        StartLiveRefresh();
     }
 
     private async void PopupActivated(object sender, WindowActivatedEventArgs args)
@@ -97,7 +100,7 @@ public sealed partial class MainWindow : Window
         var scale = Math.Max(96, GetDpiForWindow(hwnd)) / 96d;
         var margin = (int)(12 * scale);
         var width = Math.Min((int)(448 * scale), work.Width - 2 * margin);
-        var height = Math.Min((int)(724 * scale), work.Height - 2 * margin);
+        var height = Math.Min((int)(642 * scale), work.Height - 2 * margin);
         var anchor = tray.Bounds();
         var right = anchor is { } bounds ? bounds.X + bounds.Width : work.X + work.Width;
         var x = Math.Clamp(right - width + margin, work.X + margin, work.X + work.Width - width - margin);
@@ -127,6 +130,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshOnOpen()
     {
+        if (!verifying && data is not null && section is ("overview" or "codex")) RenderSection();
         if (!verifying && RefreshButton.IsEnabled
             && (data is null || (CanAutoRefresh && (dataInvalidated || DateTimeOffset.Now - data.GeneratedAt > TimeSpan.FromMinutes(1)))))
             _ = RefreshAsync();
@@ -205,7 +209,7 @@ public sealed partial class MainWindow : Window
     {
         var generation = ++request;
         dataInvalidated = false;
-        var days = int.Parse(Choice(DaysBox) is { Length: > 0 } value ? value : "7", CultureInfo.InvariantCulture);
+        var days = selectedDays;
         Loading.IsActive = true;
         Loading.Visibility = Visibility.Visible;
         RefreshButton.IsEnabled = false;
@@ -216,21 +220,22 @@ public sealed partial class MainWindow : Window
             var project = Choice(ProjectBox);
             var source = Choice(SourceBox);
             var engineer = Choice(PersonBox);
-            var preview = data is null && !verifying && section == "overview";
+            var preview = !verifying && section == "overview" && data is null;
             var snapshot = await target.Request<Dashboard>("snapshot", new { days, project, source, engineer, refresh = sync, reuse, preview });
             if (generation != request || closing) return;
-            if (snapshot.GithubPending)
+            if (snapshot.GithubPending || snapshot.AccountPending)
             {
                 data = snapshot;
                 Render(snapshot);
-                StatusLabel.Text = "Local activity ready · Syncing GitHub…";
+                StatusLabel.Text = "Syncing account…";
                 snapshot = await target.Request<Dashboard>("snapshot", new { days, project, source, engineer, reuse = true });
                 if (generation != request || closing) return;
             }
             data = snapshot;
             Render(snapshot);
-            StatusLabel.Text = $"Updated {snapshot.GeneratedAt.ToLocalTime():HH:mm}" +
-                (snapshot.GithubPartial ? "  ·  GitHub data incomplete. See Sources." : "");
+            if (!verifying) app.UpdateTrayTip(snapshot.Account);
+            RailStatus.Text = $"Updated {snapshot.GeneratedAt.ToLocalTime():HH:mm}";
+            StatusLabel.Text = snapshot.GithubPartial ? "GitHub partial  ·  See Sources" : wideDashboard ? "" : RailStatus.Text;
         }
         catch (Exception error)
         {
@@ -249,6 +254,7 @@ public sealed partial class MainWindow : Window
 
     private void Render(Dashboard snapshot)
     {
+        Boot.Visibility = Visibility.Collapsed;
         SetFilters();
         IdentityLabel.Text = snapshot.Settings.GithubLogin is { Length: > 0 } login ? $"@{login}" : snapshot.Settings.LocalEngineer;
         RenderTrend(snapshot);
@@ -257,30 +263,63 @@ public sealed partial class MainWindow : Window
 
     private void RenderSection()
     {
-        OverviewView.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
+        UpdateNavigation();
+        Home.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
+        FocusView.Visibility = section is "codex" or "github" ? Visibility.Visible : Visibility.Collapsed;
+        OverviewView.Visibility = section == "trends" ? Visibility.Visible : Visibility.Collapsed;
         TasksView.Visibility = section == "tasks" ? Visibility.Visible : Visibility.Collapsed;
         EngineersView.Visibility = section == "engineers" ? Visibility.Visible : Visibility.Collapsed;
         InsightsView.Visibility = section == "insights" ? Visibility.Visible : Visibility.Collapsed;
         SourcesView.Visibility = section == "sources" ? Visibility.Visible : Visibility.Collapsed;
-        Filters.Visibility = section == "sources" ? Visibility.Collapsed : Visibility.Visible;
+
         UpdateOverviewLayout();
         if (data is null) return;
-        if (section == "overview") RenderProductivity(data);
+        if (section == "overview") RenderHome(data);
+        if (section == "codex") RenderCodex(data);
+        if (section == "github") RenderGithub(data);
+        if (section == "trends") RenderProductivity(data);
+        if (TrendCard.Visibility == Visibility.Visible) DrawTrendPlot();
         if (section == "tasks") RenderWork(data);
         if (section == "engineers") RenderEngineers(data);
         if (section == "insights") RenderInsights(data);
         if (section == "sources") RenderSources(data);
     }
 
+    private void TaskOrderChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!ready || data is null || section != "tasks") return;
+        taskLimit = 12;
+        RenderWork(data);
+    }
+
     private void RenderWork(Dashboard snapshot)
     {
         RenderWorkCharts(snapshot);
-        var taskRows = snapshot.Tasks.Take(taskLimit).Select(task =>
+        var selected = Choice(TaskOrder) switch
         {
-            var assessment = task.Category switch { "useful" => "Useful", "waste" => "Marked waste", _ => "Unreviewed" };
-            var detail = string.Join(" · ", new[] { task.Source, task.Repository, task.Status, assessment }.Where(part => part.Length > 0));
-            var right = task.PricedTokens > 0 ? $"{Compact(task.Tokens)} · {Currency(task.Cost)}" : Compact(task.Tokens);
-            var label = Row(task.Title, detail, right);
+            "tokens" => snapshot.Tasks.OrderByDescending(t => t.Tokens),
+            "duration" => snapshot.Tasks.Where(t => t.DurationMs != null).OrderByDescending(t => t.DurationMs),
+            "interrupted" => snapshot.Tasks.Where(t => t.Status == "Interrupted"),
+            "completed" => snapshot.Tasks.Where(t => t.Status == "Completed"),
+            "errors" => snapshot.Tasks.Where(t => t.FailedActions > 0).OrderByDescending(t => t.FailedActions),
+            "review" => snapshot.Tasks.Where(t => t.Status == "Completed" && t.Category == "unreviewed" && t.Tokens > 0)
+                .OrderByDescending(t => t.Tokens),
+            _ => snapshot.Tasks.AsEnumerable()
+        };
+        var list = selected.ToArray();
+        TaskCount.Text = $"Tasks  ·  {Compact(list.Length)}";
+        var taskRows = list.Take(taskLimit).Select(task =>
+        {
+            var assessment = task.Category switch { "useful" => "Useful", "waste" => "Marked waste", _ => "" };
+            var detail = string.Join("  ·  ", new[] { task.At.LocalDateTime.ToString("d MMM HH:mm"), task.Status,
+                task.DurationMs != null ? Duration(task.DurationMs) : "", assessment }.Where(part => part.Length > 0));
+            var info = Stack(4, Type(task.Title, 14, Paper, true), Type(detail, 12, Muted));
+            if (task.Actions > 0) info.Children.Add(Across(12, Type($"{Short(task.FileEdits)} edits", 12, Sky),
+                Type($"{Short(task.Actions)} actions", 12, Muted),
+                Type(task.FailedActions > 0 ? $"{Short(task.FailedActions)} failed" : "", 12, Coral, true)));
+            var label = Split(info, Stack(3, Type(Compact(task.Tokens), 16, Mint, true),
+                Type(task.PricedTokens > 0 ? ChartCost(task.Cost) + (task.PricedTokens < task.Tokens ? "*" : "") : "tokens", 12, Muted)));
+            ToolTipService.SetToolTip(label, $"{task.Source} · {task.Repository} · {task.Tokens:N0} tokens · {Percent(task.PricedTokens, task.Tokens)} priced");
             if (!task.Id.StartsWith("task:", StringComparison.Ordinal)) return (FrameworkElement)label;
             var action = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetName(action, $"Review {task.Title}");
@@ -288,7 +327,7 @@ public sealed partial class MainWindow : Window
             return action;
         });
         Fill(TaskRows, taskRows, "No editor tasks in this selection.");
-        MoreTasks.Visibility = taskLimit < snapshot.Tasks.Length ? Visibility.Visible : Visibility.Collapsed;
+        MoreTasks.Visibility = taskLimit < list.Length ? Visibility.Visible : Visibility.Collapsed;
         var deliveryRows = snapshot.Delivery.Take(deliveryLimit).Select(item =>
         {
             var detail = string.Join(" · ", new[] { item.Repository, item.Engineer, item.Status ?? "Push" }.Where(part => !string.IsNullOrEmpty(part)));
@@ -338,7 +377,7 @@ public sealed partial class MainWindow : Window
         selectedTask = task;
         TaskTitle.Text = task.Title;
         var cost = task.PricedTokens > 0 ? $" · {Currency(task.Cost)} estimated" : "";
-        ReviewDetails.Text = $"{task.Tokens:N0} tokens · {task.Cached:N0} cached input{cost}";
+        ReviewDetails.Text = $"{Compact(task.Tokens)} tokens · {Compact(task.Cached)} cached{cost}";
         AssessmentBox.SelectedIndex = task.Category switch { "useful" => 1, "waste" => 2, _ => 0 };
         PullRequestBox.Items.Clear();
         PullRequestBox.Items.Add(new ComboBoxItem { Content = "No pull request", Tag = "" });
@@ -432,16 +471,18 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SelectSection(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void Navigate(string tag)
     {
-        if (!ready || sender.SelectedItem?.Tag is not string tag) return;
+        if (!ready) return;
         section = tag;
         SelectTrendMetricForSection();
         RenderSection();
         Scroller.ChangeView(null, 0, null, true);
     }
 
-    private async void FilterChanged(object sender, SelectionChangedEventArgs args)
+    private void FilterChanged(object sender, SelectionChangedEventArgs args) => ApplyFilters();
+
+    private async void ApplyFilters()
     {
         if (!ready || changingFilters) return;
         taskLimit = deliveryLimit = 12;
@@ -517,6 +558,7 @@ public sealed partial class MainWindow : Window
         if (closing) return;
         closing = true;
         outsideClickTimer?.Stop();
+        refreshTimer?.Stop();
         tray?.Dispose();
     }
 

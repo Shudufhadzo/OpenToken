@@ -9,9 +9,11 @@ import { insightFixture, seedFixture } from '../test/fixture.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const assets = join(root, 'dist', 'tray-assets');
-const release = join(root, 'dist', 'tray');
-
+const installer = process.argv.includes('--installer');
+const verify = process.argv.includes('--verify');
 await mkdir(assets, { recursive: true });
+// Never bundle arbitrary files from an earlier publish or the user's installation.
+const release = installer ? await mkdtemp(join(root, 'dist', 'payload-')) : join(root, 'dist', 'tray');
 async function writeAsset(path, bytes) {
   const previous = await readFile(path).catch((error) => {
     if (error.code !== 'ENOENT') throw error;
@@ -28,23 +30,34 @@ await Promise.all([
   writeAsset(join(assets, 'collector.mjs'), collector.outputFiles[0].contents),
 ]);
 
-execFileSync('dotnet', ['publish', 'tray/OpenToken.csproj', '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--no-restore', '-o', release, '--nologo'], { cwd: root, stdio: 'inherit' });
+execFileSync('dotnet', ['publish', 'tray/OpenToken.csproj', '-c', 'Release', '-r', 'win-x64',
+  '--self-contained', 'true', '--no-restore', '-o', release, '--nologo',
+  ...(installer ? ['-p:DebugType=None', '-p:DebugSymbols=false'] : [])], { cwd: root, stdio: 'inherit' });
 
-if (process.argv.includes('--verify')) {
-  execFileSync(process.execPath, ['--test', 'test/core.test.mjs', 'test/analytics.test.mjs'], { cwd: root, stdio: 'inherit' });
-  const receipt = join(root, 'dist', 'opentoken-tray.json');
+async function verifyApp(directory, receipt) {
+  execFileSync(process.execPath, ['--test', 'test/core.test.mjs', 'test/analytics.test.mjs', 'test/activity.test.mjs'], { cwd: root, stdio: 'inherit' });
   const fixture = await mkdtemp(join(tmpdir(), 'opentoken-native-'));
   try {
     const service = await seedFixture(fixture);
-    await writeFile(join(fixture, 'snapshot.json'), JSON.stringify(await service.dashboard()));
+    const sample = await service.dashboard();
+    await writeFile(join(fixture, 'snapshot.json'), JSON.stringify(sample));
     await writeFile(join(fixture, 'insights.json'), JSON.stringify(insightFixture()));
     await service.configure({ repositories: [] });
     await rm(receipt, { force: true });
-    execFileSync(join(release, 'OpenToken.exe'), ['--verify', receipt, fixture], { cwd: release, timeout: 360_000, windowsHide: true, stdio: 'inherit' });
+    const env = installer ? { ...process.env, OPENTOKEN_HOME: fixture, CODEX_HOME: join(fixture, 'empty') } : process.env;
+    execFileSync(join(directory, 'OpenToken.exe'), ['--verify', receipt, fixture],
+      { cwd: directory, env, timeout: 360_000, windowsHide: true, stdio: 'inherit' });
     const result = JSON.parse(await readFile(receipt, 'utf8'));
     if (!result.passed) throw new Error(result.error);
     console.log(JSON.stringify(result));
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
+}
+
+if (installer) {
+  const { buildInstaller } = await import('./windows-installer.mjs');
+  await buildInstaller(root, release, verify ? verifyApp : null);
+} else if (verify) {
+  await verifyApp(release, join(root, 'dist', 'opentoken-tray.json'));
 }

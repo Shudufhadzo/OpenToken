@@ -12,6 +12,7 @@
       <div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M15 6H10L6 10V22L10 26H22L26 22V15" stroke="#e0fff1" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><path d="M11 20H14V17H17V13H21" stroke="#79f0b8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="7" r="1.8" fill="#79f0b8"/></svg><span>OpenToken</span></div>
       <nav aria-label="Dashboard">
         <button type="button" data-page="overview" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>Overview</button>
+        <button type="button" data-page="usage"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 18 18" width="17" height="17" stroke="currentColor" stroke-width="2.5"><path d="M3 16V9M9 16V2M15 16V6"/></svg></span>Usage</button>
         <button type="button" data-page="tasks"><span class="nav-icon" aria-hidden="true">☷</span>Tasks</button>
         <button type="button" data-page="engineers"><span class="nav-icon" aria-hidden="true">♙</span>Engineers</button>
         <button type="button" data-page="sources"><span class="nav-icon" aria-hidden="true">⛓</span>Sources</button>
@@ -29,6 +30,7 @@
         <div class="heading">
           <div><h1 id="title">Productivity</h1><p id="subtitle">Editor tasks, GitHub delivery and estimated costs.</p></div>
           <div class="period" aria-label="Date range">
+            <button type="button" data-days="1" aria-pressed="false">Today</button>
             <button type="button" data-days="7" aria-pressed="true">7 days</button>
             <button type="button" data-days="30" aria-pressed="false">30 days</button>
             <button type="button" data-days="90" aria-pressed="false">90 days</button>

@@ -71,23 +71,69 @@ public sealed partial class MainWindow
                 && position.Y + size.Height <= work.Y + work.Height, "The popup extends outside the taskbar monitor's work area.");
 
             Require(TrendTokens.Text == Compact(live.Totals.Tokens), "The native metric label does not match the collector.");
+            Require(live.Daily.Length == 1 && live.Activity.Hours.Sum(h => h.Tokens) == live.Totals.Tokens
+                && live.Activity.Hours.Sum(h => h.Completed) == live.Completed && tokenGraph?.Children.Count > 5,
+                "Tray must open on Today with hourly values matching the daily totals.");
             Require(BrandMark.Source is BitmapImage { PixelWidth: > 0 }, "The new OpenToken logo did not load.");
             await RenderPreview(Path.ChangeExtension(reportPath, ".png"));
 
             var snapshot = JsonSerializer.Deserialize<Dashboard>(await File.ReadAllTextAsync(Path.Combine(fixtureRoot, "snapshot.json")), new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 ?? throw new InvalidOperationException("The test fixture could not be read.");
+            selectedDays = 7;
             data = snapshot;
             StatusLabel.Text = "Sample data";
             Render(snapshot);
             await Task.Delay(160);
-            Require(Choice(TrendMetric) == "work" && TrendLegend.Children.Count == 2 && Distribution.Children.Count == 2
-                && OverviewMetrics.Children.Count == 4 && PeriodRows.Children.Count == 3 && NextReview.Visibility == Visibility.Visible,
-                "The compact productivity charts or review action were missing.");
+            Require(tokenGraph?.Children.Count > 5 && keyFigures?.Children.Count == 3 && Home.Children.Count == 5,
+                "The compact chart, work summary and dashboard action must render.");
             await RenderPreview(Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-overview-tray.png"));
+            var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var shortLimit = new Allowance(300, at + 45 * 60000, 92, at);
+            data = snapshot with { Account = snapshot.Account! with { Windows = [shortLimit, snapshot.Account!.Windows[0]] } };
+            Render(data);
+            await Task.Delay(180);
+            var labels = DescendantText(Home).ToHashSet();
+            Require(labels.Contains("8%") && labels.Any(t => t.Contains("62% left")), "Both Codex limits must appear, with the tightest first.");
+            await RenderPreview(Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-dual-limit.png"));
+            data = snapshot with { Account = snapshot.Account with { Windows = [shortLimit with { End = at - 1 }] } };
+            Render(data);
+            await Task.Delay(100);
+            var expired = DescendantText(Home).ToHashSet();
+            Require(expired.Contains("No reading") && !expired.Contains("8%"), "Expired capacity was still shown.");
+            data = snapshot with { Completed = 0, TaskSizes = new TaskSizes(0, null, null, null, []),
+                Activity = snapshot.Activity with { MedianMs = null, TurnsPerHour = null, FileEdits = 12, Commands = 7 } };
+            Render(data);
+            await Task.Delay(120);
+            var ongoing = DescendantText(Home).ToHashSet();
+            Require(ongoing.Contains("Commands") && ongoing.Contains("File edits") && !ongoing.Contains("Median turn"),
+                "Today must show activity before the first completed turn.");
+            data = snapshot with { GithubPending = true };
+            Navigate("github");
+            await Task.Delay(100);
+            Require(DescendantText(FocusView).Contains("Syncing…") && !DescendantText(FocusView).Contains("Flagged"),
+                "Zero checks rendered while waiting for GitHub.");
+            data = snapshot;
+            Render(snapshot);
+            OpenDeliveryHistory();
+            await Task.Delay(200);
+            Require(Scroller.VerticalOffset > 0 && DeliveryHeading.TransformToVisual(Scroller)
+                .TransformPoint(new Windows.Foundation.Point(0, 0)).Y < Scroller.ActualHeight,
+                "The compact delivery shortcut did not reach GitHub history.");
+            OpenUsage();
+            await Task.Delay(180);
+            Require(insight == "usage" && UsageCard.Visibility == Visibility.Visible && UsagePlot.Children.Count > 0,
+                "The summary shortcut did not open Usage on the first visit.");
+            Navigate("trends");
+            await Task.Delay(180);
+            Require(Choice(TrendMetric) == "work" && TrendLegend.Children.Count == 2
+                && PeriodRows.Children.Count == 3 && NextReview.Visibility == Visibility.Visible,
+                "The compact productivity charts or review action were missing.");
+            await VerifyUsageAsync(snapshot, Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-usage-tray.png"));
+            Navigate("trends");
             ReviewNext(NextReview, new RoutedEventArgs());
             Require(selectedTask?.Id == snapshot.Insights.ReviewId && section == "tasks", "Review action opened the wrong task.");
             CloseReview();
-            Sections.SelectedItem = EngineersTab;
+            Navigate("engineers");
             await Task.Delay(250);
             Require(section == "engineers" && ProjectRows.Children.Count >= 2 && EditorCostRows.Children.Count >= 2
                 && MergeCostRows.Children.Count >= 2 && MergeDetailRows.Children.Count > 0 && EngineerRows.Children.Count >= 2,
@@ -129,7 +175,15 @@ public sealed partial class MainWindow
             await RenderPreview(Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-merge-costs.png"));
 
             var review = snapshot.Tasks.First(item => item.Category == "useful" && item.Link is not null);
-            Sections.SelectedItem = TasksTab;
+            Navigate("tasks");
+            SelectTaskOrder("completed");
+            Require(TaskRows.Children.Count == snapshot.Completed, "Completed filter must match the overview.");
+            TaskOrder.SelectedIndex = 1;
+            await Task.Delay(100);
+            Require(DescendantText(TaskRows).First() == snapshot.Tasks.MaxBy(t => t.Tokens)?.Title, "Token sorting did not show the largest task first.");
+            TaskOrder.SelectedIndex = 5;
+            Require(TaskRows.Children.Count == snapshot.Insights.Pending, "Unreviewed task list count does not match review coverage.");
+            TaskOrder.SelectedIndex = 0;
             OpenReview(review);
             Require(TaskTitle.Text == review.Title && PullRequestBox.Items.Count > 1, "The review form did not open with the selected task and pull requests.");
             AssessmentBox.SelectedIndex = 2;
@@ -158,10 +212,12 @@ public sealed partial class MainWindow
                 passed = true, registeredInWindowsShell = true, iconBoundsReported = initialBounds.HasValue,
                 clickMessageOpensHidesAndReopens = true, area = new { x = position.X, y = position.Y, width = size.Width, height = size.Height },
                 aboveCompetingTopmostWindow = true, foregroundFocus = focusedOnOpen, focusDismissal = focusedOnOpen, outsideClickFallback = true,
-                aggregateChartFirst = true, nativeProjectFilterVerified = true, productivityVerified = true, engineerFilterVerified = true,
+                compactSummary = true, desktopSummary = true, accountAndGithubPages = true, dualLimits = true, expiredLimitHidden = true,
+                todayHoursVerified = true, taskFilters = true, nativeProjectFilterVerified = true, productivityVerified = true, engineerFilterVerified = true,
+                accountLive = live.Account?.Live, lifetimeAvailable = live.Account?.Lifetime is not null, openQueue = live.Github.Current,
                 reviewPassed = true, brandLoaded = true, analyticsRendered = true, liveCollectorResponded = true,
                 desktopWindowVerified = true, desktopResponsiveLayoutVerified = true, desktopAndTrayCoexist = true,
-                resetAndEfficiencyChartsVerified = true, observedResetMeters = live.Resets?.Length ?? 0,
+                resetAndEfficiencyChartsVerified = true, usageChartsVerified = true, observedResetMeters = live.Resets?.Length ?? 0,
                 githubLinked = !string.IsNullOrEmpty(live.Settings.GithubLogin), githubIncomplete = live.GithubPartial,
                 liveMerges = live.Merged, livePushes = live.PushCount, localLoginMatches = live.Settings.GithubLogin == live.Settings.LocalEngineer,
                 liveTokenCount = live.Totals.Tokens, liveEditorCompletions = live.Completed, liveProjects = live.Projects.Length,
@@ -175,6 +231,13 @@ public sealed partial class MainWindow
         finally { backdrop?.Close(); app.Close(); }
     }
 
+    private static IEnumerable<string> DescendantText(DependencyObject node)
+    {
+        if (node is TextBlock label) yield return label.Text;
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(node); i++)
+            foreach (var value in DescendantText(Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(node, i))) yield return value;
+    }
+
     private async Task VerifyDashboardAsync(string reportPath, Dashboard snapshot, Dashboard insightFixture, NotificationIcon icon, string fixtureRoot)
     {
         var dashboard = app.OpenDashboard(verifying: true) ?? throw new InvalidOperationException("The dashboard did not open.");
@@ -186,23 +249,34 @@ public sealed partial class MainWindow
 
         await dashboard.RefreshAsync();
         await Task.Delay(200);
-        Require(dashboard.data is not null && dashboard.TrendPlot.Children.Count > 0
+        Require(dashboard.data is not null && dashboard.tokenGraph?.Children.Count > 5
             && dashboard.TrendTokens.Text == Compact(dashboard.data.Totals.Tokens)
-            && dashboard.TrendPlot.Height > TrendPlot.Height && dashboard.TrendPlot.ActualWidth > TrendPlot.ActualWidth,
+            && dashboard.tokenGraph.Height > tokenGraph?.Height && dashboard.tokenGraph.ActualWidth > 220,
             "The desktop window did not render its larger live chart.");
         var output = Path.GetDirectoryName(reportPath)!;
         if (dashboard.data?.Settings.GithubLogin is { Length: > 0 } login)
         {
             Require(dashboard.IdentityLabel.Text == $"@{login}" && dashboard.data.Settings.LocalEngineer == login,
                 "The linked GitHub account did not replace the local display name.");
-            dashboard.Sections.SelectedItem = dashboard.SourcesTab;
+            dashboard.Navigate("sources");
             Require(dashboard.AccountName.Text == $"@{login}" && dashboard.DisconnectButton.Visibility == Visibility.Visible
                 && dashboard.EngineerField.Visibility == Visibility.Collapsed, "Sources did not show the linked account.");
-            dashboard.Sections.SelectedItem = dashboard.OverviewTab;
+            dashboard.Navigate("overview");
             await Task.Delay(180);
         }
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-dashboard.png"));
-        dashboard.Sections.SelectedItem = dashboard.InsightsTab;
+        dashboard.Navigate("codex");
+        await Task.Delay(200);
+        Require(dashboard.FocusView.Children.Count >= 3, "Codex usage and work reports did not render.");
+        await dashboard.RenderPreview(Path.Combine(output, "opentoken-codex.png"));
+        dashboard.Navigate("github");
+        await Task.Delay(200);
+        Require(dashboard.FocusView.Children.Count > 0, "Missing GitHub activity.");
+        await dashboard.RenderPreview(Path.Combine(output, "opentoken-github.png"));
+        dashboard.Navigate("tasks");
+        await Task.Delay(180);
+        await dashboard.RenderPreview(Path.Combine(output, "opentoken-tasks.png"));
+        dashboard.Navigate("insights");
         await Task.Delay(250);
         if (dashboard.data?.Resets is { Length: > 0 })
             await dashboard.RenderPreview(Path.Combine(output, "opentoken-resets.png"));
@@ -210,18 +284,46 @@ public sealed partial class MainWindow
         dashboard.data = snapshot;
         dashboard.StatusLabel.Text = "Sample data";
         dashboard.Render(snapshot);
-        dashboard.Sections.SelectedItem = dashboard.OverviewTab;
+        dashboard.Navigate("overview");
         await Task.Delay(250);
-        Require(dashboard.OverviewMetrics.Children.Count == 4 && dashboard.Distribution.Children.Count == 2
-            && dashboard.TrendLegend.Children.Count == 2 && dashboard.PeriodRows.Children.Count == 3,
-            "Productivity metrics, daily delivery and project split must all be visible.");
+        Require(dashboard.keyFigures?.Children.Count == 4 && dashboard.projectList?.Children.Count == 2
+            && dashboard.tokenGraph?.Children.Count > 5 && dashboard.tokenReadout?.Text.Contains(Compact(snapshot.Daily[^1].Tokens)) == true,
+            "Summary, daily usage and project ranking must be visible.");
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-productivity.png"));
+        dashboard.showCompletions = true;
+        dashboard.RenderHome(snapshot);
+        await Task.Delay(160);
+            Require(dashboard.tokenReadout?.Text.EndsWith($"{snapshot.Daily[^1].Completed} done") == true
+                && !DescendantText(dashboard.Home).Contains("Tokens used")
+                && DescendantText(dashboard.Home).Any(t => t.Contains("with completions")),
+            "The task chart did not switch to daily completions.");
+            await dashboard.RenderPreview(Path.Combine(output, "opentoken-completions.png"));
+        dashboard.showCompletions = false;
+            dashboard.Navigate("github");
+            await Task.Delay(120);
+            var details = DescendantText(dashboard.FocusView).ToHashSet();
+            Require(details.Contains("Checks reported") && details.Contains("PR commits") && details.Contains("Median merge"),
+                "GitHub page should report both check coverage and merges.");
+            await dashboard.RenderPreview(Path.Combine(output, "opentoken-github-sample.png"));
+        dashboard.Navigate("trends");
+        await Task.Delay(150);
+        Require(dashboard.TrendLegend.Children.Count == 2 && dashboard.PeriodRows.Children.Count == 3, "Trend comparisons were missing.");
         var bars = dashboard.TrendPlot.Children.Count;
         dashboard.trendDay = 2;
         dashboard.UpdateDayDetail();
         Require(dashboard.TrendDetail.Text.Contains(ShortDate(snapshot.Daily[2].Date!)) && dashboard.TrendPlot.Children.Count == bars
             && dashboard.dayHighlight?.Visibility == Visibility.Visible, "Inspecting a day failed.");
         dashboard.validationCollector = new Collector(fixtureRoot);
+        dashboard.Navigate("overview");
+        dashboard.SelectPeriod(1);
+        for (var i = 0; i < 80 && !dashboard.RefreshButton.IsEnabled; i++) await Task.Delay(100);
+        Require(dashboard.data?.Daily.Length == 1 && dashboard.data.Completed == snapshot.Daily[^1].Completed,
+            "Today did not match the last day in the seven-day view.");
+        dashboard.SelectPeriod(7);
+        for (var i = 0; i < 80 && !dashboard.RefreshButton.IsEnabled; i++) await Task.Delay(100);
+        Require(dashboard.data?.Daily.Length == 7, "Could not return to seven days.");
+        dashboard.ToggleFilters(dashboard.FilterButton, new RoutedEventArgs());
+        Require(dashboard.Filters.Visibility == Visibility.Visible, "The filter toolbar did not open.");
         var person = snapshot.Engineers.First(row => row.Completed > 0);
         dashboard.PersonBox.SelectedItem = dashboard.PersonBox.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == person.Label);
         for (var i = 0; i < 60 && !dashboard.RefreshButton.IsEnabled; i++) await Task.Delay(100);
@@ -235,7 +337,7 @@ public sealed partial class MainWindow
         dashboard.changingFilters = false;
         dashboard.data = snapshot;
         dashboard.Render(snapshot);
-        dashboard.Sections.SelectedItem = dashboard.EngineersTab;
+        dashboard.Navigate("engineers");
         var presenter = (OverlappedPresenter)dashboard.AppWindow.Presenter;
         var originalSize = dashboard.AppWindow.Size;
         var firstLayoutWasWide = dashboard.wideDashboard;
@@ -248,6 +350,13 @@ public sealed partial class MainWindow
         Require(!dashboard.wideDashboard && dashboard.EngineeringCards.ColumnDefinitions.Count == 1
             && Grid.GetRow(dashboard.ProjectBox) == 0 && Grid.GetRow(dashboard.PersonBox) == 1 && dashboard.OverviewCharts.ColumnDefinitions.Count == 1,
             "The reports and chart filters did not stack at narrow desktop widths.");
+            dashboard.Navigate("overview");
+            await Task.Delay(150);
+            Require(dashboard.keyFigures?.ColumnDefinitions.Count == 2 && dashboard.tokenGraph?.ActualWidth > 220
+                && dashboard.PageTitle.ActualWidth + dashboard.Dates.ActualWidth < dashboard.Toolbar.ActualWidth,
+                "The overview and toolbar must fit the narrow desktop.");
+            await dashboard.RenderPreview(Path.Combine(output, "opentoken-narrow.png"));
+            dashboard.Navigate("engineers");
         dashboard.AppWindow.Resize(originalSize);
         await Task.Delay(250);
         Require(dashboard.wideDashboard == firstLayoutWasWide
@@ -256,7 +365,7 @@ public sealed partial class MainWindow
             && dashboard.TrendPlot.Children.Count > 0, "The desktop analytics did not adapt when widened again.");
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-dashboard-engineers.png"));
 
-        dashboard.Sections.SelectedItem = dashboard.InsightsTab;
+        dashboard.Navigate("insights");
         dashboard.data = insightFixture;
         dashboard.Render(insightFixture);
         await Task.Delay(220);
@@ -275,6 +384,9 @@ public sealed partial class MainWindow
             "The comparison charts and global engineer choices did not render.");
         await Task.Delay(160);
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-efficiency-layout.png"));
+        dashboard.data = snapshot;
+        dashboard.Render(snapshot);
+        await dashboard.VerifyUsageAsync(snapshot, Path.Combine(output, "opentoken-usage.png"));
 
         presenter.Minimize();
         Require(presenter.State == OverlappedPresenterState.Minimized, "The dashboard did not minimize.");
@@ -298,6 +410,38 @@ public sealed partial class MainWindow
         var reopened = app.OpenDashboard(verifying: true);
         Require(reopened is not null && !ReferenceEquals(dashboard, reopened) && IsWindowVisible(reopened.hwnd) && !IsWindowVisible(hwnd),
             "The dashboard did not reopen through the running app.");
+    }
+
+    private async Task VerifyUsageAsync(Dashboard snapshot, string path)
+    {
+        Navigate("insights");
+        // On first display WinUI applies the selector's default tab during layout.
+        // Select Usage only once the nested tab has appeared, like a user click.
+        for (var i = 0; i < 40 && UsageTab.ActualWidth == 0; i++) await Task.Delay(25);
+        Require(UsageTab.ActualWidth > 0, "The Usage tab never appeared.");
+        InsightTabs.SelectedItem = UsageTab;
+        for (var i = 0; i < 40 && UsagePlot.Children.Count == 0; i++) await Task.Delay(25);
+        Require(insight == "usage" && UsageCard.Visibility == Visibility.Visible && ResetFilters.Visibility == Visibility.Collapsed
+            && UsageLegend.Children.Count == 3, $"Daily token mix unavailable in {section}/{insight}.");
+        foreach (var (brush, expected) in new[] {
+            (Mint, snapshot.Daily.Count(day => day.Input > day.Cached)),
+            (Lilac, snapshot.Daily.Count(day => day.Cached > 0)),
+            (OutputAccent, snapshot.Daily.Count(day => day.Output > 0))
+        })
+        {
+            var segments = UsagePlot.Children.OfType<Border>().Count(bar => bar.Background == brush && bar.Height > 0);
+            Require(expected > 0 && segments == expected, $"Daily token mix at width {UsagePlot.ActualWidth} rendered {segments}/{expected} segments.");
+        }
+        Require(InsightCards.Children.Single() is Grid reports && reports.ColumnDefinitions.Count == (wideDashboard ? 2 : 1)
+            && reports.Children.Count == 2 && snapshot.TaskSizes.Count > 0 && snapshot.Models.Length > 1,
+            "Task sizes and model comparisons did not use the expected layout.");
+        var selected = snapshot.Daily[2];
+        InspectUsageDay(2);
+        Require(UsageDetail.Text.Contains(ShortDate(selected.Date!)) && UsageDetail.Text.Contains($"{selected.Cached:N0} cached")
+            && UsageDetail.Text.Contains($"{selected.Input - selected.Cached:N0} other input")
+            && usageHighlight?.Visibility == Visibility.Visible, "Day inspection did not separate cached input.");
+        await Task.Delay(160);
+        await RenderPreview(path);
     }
 
     private async Task RenderPreview(string path)

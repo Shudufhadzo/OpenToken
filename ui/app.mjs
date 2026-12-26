@@ -2,6 +2,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const pageInfo = {
   overview: ['Overview', 'Productivity', 'Editor tasks, GitHub delivery and estimated costs.'],
+  usage: ['Usage', 'Token usage', 'Explore daily usage, completed task sizes and estimated costs by model.'],
   tasks: ['Tasks', 'Tasks and GitHub activity', 'Review tasks and link them to pull requests.'],
   engineers: ['Engineers', 'Work by engineer', 'Compare completed tasks, merged pull requests, and token use.'],
   sources: ['Sources', 'Data sources', 'Connect GitHub and manage how local activity is recorded.'],
@@ -17,6 +18,7 @@ let page = 'overview', days = 7, project = '', engineer = '', source = '', metri
 
 const safe = (value) => String(value ?? '').replace(/[&<>"']/g, (key) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[key]);
 const n = (value) => value == null ? dash : compact.format(value);
+const pushes = (count) => data.githubPending || data.githubPushUnavailable ? dash : n(count);
 const money = (value) => value == null ? dash : usd.format(value);
 const linked = () => !!(data.settings.githubLogin || data.settings.repositories.length || data.delivery.length);
 const pct = (value) => `${Math.round(value * 100)}%`;
@@ -45,7 +47,7 @@ if (typeof acquireVsCodeApi === 'function') {
 } else if (__MCP__ && window.parent !== window) {
   // esbuild eliminates this dependency entirely in the VS Code webview.
   const { App } = require('@modelcontextprotocol/ext-apps');
-  app = new App({ name: 'OpenToken', version: '0.7.0' });
+  app = new App({ name: 'OpenToken', version: '0.8.0' });
   connected = app.connect();
 }
 
@@ -75,27 +77,101 @@ function table(label, headings, html, compactRows = false) {
     <table${compactRows ? ' class="compact-rows" role="table"' : ''}><thead><tr>${headings.map((heading, i) => `<th scope="col"${i > 0 && heading[1] ? ' class="table-num"' : ''}>${safe(heading[0])}</th>`).join('')}</tr></thead><tbody>${html}</tbody></table>
   </div>`;
 }
+function duration(ms) {
+  if (ms == null) return dash;
+  return ms < 1000 ? ms + 'ms' : ms < 60000 ? +(ms / 1000).toFixed(1) + 's'
+    : ms < 3600000 ? Math.floor(ms / 60000) + 'm ' + Math.floor(ms / 1000 % 60) + 's'
+      : +(ms / 3600000).toFixed(1) + 'h';
+}
+
+function timeLeft(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60000));
+  return minutes >= 1440 ? Math.floor(minutes / 1440) + 'd ' + Math.floor(minutes / 60 % 24) + 'h'
+    : minutes >= 60 ? Math.floor(minutes / 60) + 'h ' + minutes % 60 + 'm' : minutes ? minutes + 'm' : '<1m';
+}
+
+function capacity() {
+  const a = data.account;
+  const now = Date.now();
+  const windows = a.windows.filter(w => w.end > now).sort((x, y) => y.used - x.used);
+  const main = windows[0];
+  const name = w => w.minutes === 10080 ? 'Weekly' : w.minutes % 60 ? w.minutes + 'm' : w.minutes / 60 + 'h';
+  const age = main ? now - main.at : null;
+  const status = a.blocked ? 'Blocked' : data.accountPending ? 'Syncing' : !main ? 'No reading'
+    : a.live && age < 180000 ? 'Live' : safe(timeLeft(age)) + ' ago';
+  const left = main ? 100 - main.used : null;
+  const remaining = main && Math.min(1, (main.end - now) / (main.minutes * 60000));
+  const second = windows[1];
+  const dateTime = end => new Date(end).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return `<section class="panel allowance"><div class="mini-line"><h2>Codex limits</h2><small>${status}</small></div>
+    ${main ? `<div class="read-limit"><div><span>${name(main)} reset</span><strong>${safe(timeLeft(main.end - now))}</strong>
+      <small>${dateTime(main.end)}</small></div>
+      <div class="gauge" style="--level:${left * 2.7}deg;--tint:${a.blocked || left <= 10 ? 'var(--orange)' : left <= 25 ? '#ffcc70' : 'var(--green)'}">
+        <b>${n(left)}%</b><small>left</small></div></div>
+      <div class="mini-line"><span>${second ? name(second) + ' left' : 'Time left'}</span><b>${second ? n(100 - second.used) + '% · ' + safe(timeLeft(second.end - now)) : pct(remaining)}</b></div>
+      ${meter(second ? 1 - second.used / 100 : remaining)}` : '<p class="empty">Refresh after using Codex</p>'}
+    ${a.lifetime != null ? `<div class="mini-line scope"><span>Lifetime ${n(a.lifetime)}</span><span>${a.streak == null ? '' : n(a.streak) + 'd streak'}</span></div>` : ''}
+    </section>`;
+}
+
+function usageSummary() {
+  const { totals, daily, activity } = data;
+  const today = daily.length === 1;
+  const samples = today ? activity.hours : daily;
+  const rows = today ? samples.slice(0, activity.currentHour + 1) : samples;
+  const peak = Math.max(...rows.map(row => row.tokens), 1);
+  const points = rows.map((row, i) => `${i * 600 / (samples.length - 1)},${104 - row.tokens / peak * 98}`);
+  const end = (rows.length - 1) * 600 / (samples.length - 1);
+  const labels = today ? ['00h', '06h', '12h', '18h', '23h'] : Array.from({ length: 7 }, (_, i) => {
+    const d = rows[Math.round(i * (rows.length - 1) / 6)].date;
+    return days === 7 ? d.slice(-2) : date(d);
+  });
+  return `<div class="overview-grid opening">
+    <section class="panel token-line"><div class="mini-line"><h2>Tokens used</h2><small>${today ? 'Today' : date(rows[0].date) + ' – ' + date(rows.at(-1).date)}</small></div>
+      <strong title="${regular.format(totals.tokens)}">${n(totals.tokens)}</strong>
+      <div class="trace"><svg aria-hidden="true" viewBox="0 0 600 106" preserveAspectRatio="none">
+        <defs><linearGradient id="wave" x2="0" y2="1"><stop stop-color="#52e9ba" stop-opacity=".42"/><stop offset="1" stop-color="#52e9ba" stop-opacity="0"/></linearGradient></defs>
+        <polygon points="0,105 ${points.join(' ')} ${end},105" fill="url(#wave)"/>
+        <polyline points="${points.join(' ')}" fill="none" stroke="#52e9ba" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+        </svg>${rows.map((row, i) => `<i style="left:${i * 100 / (samples.length - 1)}%" title="${today ? row.hour + ':00' : date(row.date)} · ${n(row.tokens)} tokens · ${row.completed} tasks"></i>`).join('')}</div>
+      <div class="mini-line ticks">${labels.map(text => '<small>' + text + '</small>').join('')}</div>
+      <div class="mini-line"><span>${n(totals.output)} output</span><b>${totals.input ? pct(totals.cached / totals.input) : dash} cached</b></div>
+    </section>${capacity()}</div>`;
+}
+
 function stats() {
-  const { totals, completed, merged, daily, insights, dailySummary } = data;
-  const pending = data.githubPending || data.githubPartial;
+  const { activity: a, taskSizes, completed, insights, github: g } = data;
   const items = [
-    ['Completed tasks', n(completed), `${insights.activeDays} of ${daily.length} days with completions`, 'completed'],
-    linked() ? ['Merged PRs', pending && !merged ? dash : n(merged), pending ? 'Incomplete GitHub data' : `${n(data.pushCount)} observed pushes`, 'merges']
-      : ['Tasks with usage', n(dailySummary.tasksWithUsage), `${n(data.averageCompletedTokens)} tokens per task`, 'tasksWithUsage'],
-    ['Total tokens', n(totals.tokens), `${n(totals.cached)} cached input`, 'tokens'],
-    ['Estimated cost', money(totals.pricedTokens ? totals.cost : null), totals.pricedTokens ? `${pct(totals.pricedTokens / totals.tokens)} of tokens priced` : 'No priced usage', 'estimatedCost'],
+    ['Tasks done', n(completed), a.turnsPerHour ? `${+a.turnsPerHour.toFixed(1)} turns / run hour` : `${insights.activeDays} active days`],
+    a.medianMs == null ? ['Output', n(data.totals.output), n(data.totals.input) + ' input']
+      : ['Median turn', duration(a.medianMs), a.firstMs == null ? 'Timed Codex turns' : duration(a.firstMs) + ' first token'],
+    ['Tokens / task', n(taskSizes.median), n(taskSizes.p90) + ' at P90'],
+    linked() && (!source || source === 'GitHub') ? [g.current ? 'Open PRs' : 'Merged PRs', data.githubPending || data.githubPartial && !g.current ? dash : n(g.current ? g.open : data.merged),
+      data.githubPending ? 'Syncing' : (g.current ? n(data.merged) + ' merged · ' : '') + pushes(data.pushCount) + (data.githubPushPartial ? '+ pushes' : ' pushes')]
+      : ['File edits', n(a.fileEdits), n(a.interrupted) + ' interrupted'],
   ];
-  return `<div class="stats">${items.map(([title, value, hint, key]) => {
-    const values = daily.map(day => day[key] ?? 0);
-    const peak = Math.max(...values);
-    const points = values.map((v, i) => `${i * 80 / (daily.length - 1)},${25 - (v * 22 / (peak || 1))}`).join(' ');
-    const spark = peak ? `<svg aria-hidden="true" viewBox="-2 0 84 28"><polyline points="${points}" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2.4"/></svg>` : '';
-    return `<article class="stat"><span class="stat-label">${title}</span><div><strong>${value}</strong>${spark}</div><small>${hint}</small></article>`;
-  }).join('')}</div>`;
+  return `<div class="stats">${items.map(([title, value, hint]) =>
+    `<article class="stat"><span class="stat-label">${title}</span><strong>${value}</strong><small>${hint}</small></article>`).join('')}</div>`;
+}
+
+function signals() {
+  const { activity: a, github: g } = data;
+  const bar = (title, success, total) => total ? `<div class="mini-line"><span>${title}</span><b>${n(success)} / ${n(total)} · ${pct(success / total)}</b></div>${meter(success / total)}` : '';
+  const codex = `<section class="panel signal"><h2>Codex activity</h2>
+    <div class="mini-line"><span>${n(a.fileEdits)} file edits</span><span>${n(a.interrupted)} interrupted</span><span>${duration(a.runMs)} run</span></div>
+    ${bar('Finished', a.finished, a.finished + a.interrupted)}${bar('Commands passed', a.commands - a.commandFailures, a.commands)}
+    ${bar('Tool calls passed', a.tools - a.toolFailures, a.tools)}${bar('Reasoning / output', a.reasoning, a.sampledOutput)}</section>`;
+  if (!linked() || source && source !== 'GitHub') return codex;
+  const c = g.contributions;
+  const list = g.queue.map(item => validLink(item.url) ? `<a href="${safe(item.url)}" target="_blank" rel="noreferrer" title="${safe(item.title)}"><span>${safe(item.repository)} #${item.number}</span><b>${safe(item.status)} ↗</b></a>` : '').join('');
+  return `<div class="overview-grid lower">${codex}<section class="panel signal"><div class="mini-line"><h2>GitHub</h2><span>${g.attention ? n(g.attention) + ' flagged' : ''}</span></div>
+    ${g.detailed ? `<div class="mini-line"><span>${n(g.files)} files</span><b>+${n(g.additions)} / −${n(g.deletions)}</b><span>${n(g.commits)} PR commits</span></div>` : ''}
+    ${c ? `<div class="mini-line"><span>30 days</span><span>${n(c.commits)} commits</span><span>${n(c.reviews)} reviews</span></div>` : ''}
+    ${list ? `<div class="queue">${list}</div>` : '<small>' + (data.githubPending ? 'Syncing…' : data.githubPartial ? 'Partial results' : 'No open PRs in view') + '</small>'}</section></div>`;
 }
 
 function activity() {
-  const stride = days === 7 ? 1 : days === 30 ? 5 : 10;
+  const stride = days <= 7 ? 1 : days === 30 ? 5 : 10;
   const groups = [];
   for (let i = 0; i < data.daily.length; i += stride) {
     const rows = data.daily.slice(i, i + stride);
@@ -127,7 +203,7 @@ function activity() {
 }
 
 function activityPanel() {
-  return `<section class="panel hero"><div class="panel-head"><div><h2>${days === 7 ? 'Daily activity' : 'Activity'}</h2><p>${days === 7 ? date(data.dates[0]) + ' – ' + date(data.dates.at(-1)) : 'Every ' + (days === 30 ? 5 : 10) + ' days'}</p></div>
+  return `<section class="panel hero"><div class="panel-head"><div><h2>${days === 1 ? 'Today' : days === 7 ? 'Daily activity' : 'Activity'}</h2><p>${days === 1 ? date(data.dates[0]) : days === 7 ? date(data.dates[0]) + ' – ' + date(data.dates.at(-1)) : 'Every ' + (days === 30 ? 5 : 10) + ' days'}</p></div>
     <select id="metric" aria-label="Chart metric">${option('work', 'Completed work', metric)}${option('cost', 'Cost per task', metric)}${option('tokens', 'Token activity', metric)}</select></div>
     <div id="activity">${metric === 'tokens' ? chart() : activity()}</div></section>`;
 }
@@ -167,7 +243,7 @@ function changes() {
 }
 
 function chart() {
-  const stride = days === 7 ? 1 : days === 30 ? 5 : 10;
+  const stride = days <= 7 ? 1 : days === 30 ? 5 : 10;
   const bars = [];
   for (let i = 0; i < data.series.length; i += stride) {
     const slice = data.series.slice(i, i + stride);
@@ -193,6 +269,81 @@ function chart() {
     <div class="plot">${stack}</div><div class="x-axis" aria-hidden="true">${labels}</div></div>
     <div class="legend">${Object.entries(categories).map(([key, label]) => `<span>${dot(key)}${label}</span>`).join('')}</div>`;
 }
+function tokenMix() {
+  const { totals, daily } = data;
+  const peak = Math.max(...daily.map(row => row.tokens));
+  const unit = 10 ** Math.max(0, Math.floor(Math.log10(peak / 4)));
+  const tick = Math.ceil(peak / 4 / unit) * unit;
+  const parts = row => [
+    ['other', 'Other input', row.input - row.cached],
+    ['cached', 'Cached input', row.cached],
+    ['output', 'Output', row.output],
+  ];
+  const cacheRate = row => row.input ? pct(row.cached / row.input) : dash;
+  const describe = row => `${date(row.date)} · ${regular.format(row.tokens)} tokens · ${parts(row).map(([, label, value]) => regular.format(value) + ' ' + label.toLowerCase()).join(' · ')}`;
+  const bars = daily.map((row, i) => {
+    const selected = i === daily.length - 1;
+    return `<button type="button" class="stick" data-day tabindex="${selected ? 0 : -1}" aria-pressed="${selected}" aria-label="${safe(describe(row))}">
+      <span class="bands">${parts(row).map(([key, , value]) => `<i class="band ${key}" style="height:${value / (tick * 4) * 150}px"></i>`).join('')}</span>
+      </button>`;
+  }).join('');
+  const stride = daily.length === 7 ? 1 : 5;
+  const labels = daily.map((row, i) => `<span>${stride === 1 ? dayName.format(new Date(row.date)) : i % stride ? '' : date(row.date)}</span>`).join('');
+  return `<section class="panel hero mix">
+    <div class="panel-head"><div><h2>Daily token mix</h2><p>${regular.format(totals.tokens)} tokens · ${safe(data.timezone)}</p></div>
+      <div class="cache-rate"><strong>${cacheRate(totals)}</strong> of input cached</div></div>
+    <div class="plot-wrap"><div class="axis" aria-hidden="true">${[4,3,2,1,0].map(i => `<span>${n(i * tick)}</span>`).join('')}</div>
+      <div class="mix-scroll" role="group" aria-label="Daily usage. Use the left and right arrows to inspect dates.">
+        <div style="min-width:${daily.length * 13}px">
+          <div class="plot">${bars}</div><div class="x-axis" aria-hidden="true">${labels}</div>
+        </div>
+      </div>
+    </div>
+    <div class="legend">${parts(totals).map(([key, label, value]) => `<span>${dot(key)}${label} <b>${n(value)}</b></span>`).join('')}</div>
+    <div class="mix-details">
+      <p class="day-note" role="status">${describe(daily.at(-1))}</p>
+      <div><button type="button" data-step="-1" aria-label="Previous day"${daily.length < 2 ? " disabled" : ""}>←</button>
+        <button type="button" data-step="1" aria-label="Next day" disabled>→</button></div>
+    </div>
+  </section>`;
+}
+
+const meter = fraction => `<div class="meter" aria-hidden="true"><i style="width:${fraction * 100}%"></i></div>`;
+
+function taskSizes() {
+  const { count, median, p90, max, bands } = data.taskSizes;
+  const peak = Math.max(...bands.map(band => band.count));
+  return `<section class="panel sizes"><div class="panel-head"><div><h2>Tokens per task</h2>
+    <p>${count} of ${data.completed} completed tasks with recorded usage</p></div></div>
+    ${count ? `<div class="size-summary">${[['Median', median], ['90th percentile', p90], ['Largest', max]].map(([label, value]) =>
+      `<span title="${regular.format(value)} tokens"><small>${label}</small><strong>${n(value)}</strong></span>`).join('')}</div>
+    <div class="histogram"><small>Tokens</small><small>Tasks</small><small>Token share</small>
+      ${bands.map(row => `<div><span>${safe(row.label)}</span>${meter(row.count / peak)}<b>${regular.format(row.count)}<span class="sr-only"> tasks</span></b>
+      <span>${(row.tokenShare * 100).toFixed(1)}%<span class="sr-only"> of completed-task tokens</span></span></div>`).join('')}</div>
+    <small class="panel-note">Shares include only tokens recorded in this period up to task completion.</small>` : empty('No completed tasks with recorded usage in this selection.')}
+  </section>`;
+}
+
+function modelUsage() {
+  const rows = data.models.map(row => {
+    const share = row.tokens / data.totals.tokens;
+    const coverage = !row.pricedTokens ? 'No pricing' : row.pricedTokens === row.tokens ? 'Fully priced'
+      : `Partial · ${regular.format(row.pricedTokens)} tokens priced`;
+    return `<div class="model-row">
+      <div><strong>${safe(row.label)}</strong><b>${pct(share)}</b></div>
+      ${meter(share)}
+      <div><small>${regular.format(row.tokens)} tokens</small><small>${row.pricedTokens ? money(row.cost) + ' · ' : ''}${coverage}</small></div>
+    </div>`;
+  }).join('');
+  return `<section class="panel models"><div class="panel-head"><div><h2>Usage by model</h2><p>${(100 * data.totals.pricedTokens / data.totals.tokens).toFixed(1)}% of tokens priced · Estimated costs cover priced usage only</p></div></div>
+    ${rows}</section>`;
+}
+
+function usage() {
+  if (!data.totals.tokens) return `<section class="panel">${empty('No token usage for this selection. Try another period or source.')}</section>`;
+  return `${tokenMix()}<div class="overview-grid lower">${taskSizes()}${modelUsage()}</div>`;
+}
+
 function outcomes() {
   const { bucket, totals } = data;
   const ratio = (key) => totals.tokens ? bucket[key] / totals.tokens : 0;
@@ -221,7 +372,7 @@ function recent(all) {
 }
 function delivery() {
   const list = data.delivery;
-  return `<section class="panel"><div class="panel-head"><div><h2>GitHub activity</h2><p>${n(data.pushCount)} branch pushes · ${n(data.merged)} merged pull requests</p></div></div>
+  return `<section class="panel"><div class="panel-head"><div><h2>GitHub activity</h2><p>${pushes(data.pushCount)} branch pushes${data.githubPushPartial ? ' (partial)' : ''} · ${n(data.merged)} merged pull requests</p></div></div>
     ${list.length ? table('GitHub activity', [['Activity'], ['Engineer'], ['Date'], ['Linked tokens', true]], list.map((item) => `<tr><th scope="row"><span class="row-label">
       ${validLink(item.url) ? `<a href="${safe(item.url)}" target="_blank" rel="noopener noreferrer">${safe(item.title)}</a>` : safe(item.title)}
       <small>${safe(item.repository)}${item.type === 'pr' ? ` #${item.number} · ${safe(item.status)}` : ''}</small></span></th>
@@ -230,7 +381,7 @@ function delivery() {
 function engineers() {
   return `<section class="panel"><div class="panel-head"><div><h2>Output by engineer</h2><p>Completed tasks, merges and pushes are counted independently.</p></div></div>
     ${data.engineers.length ? table('Engineer output', [['Engineer'], ['Editor tasks', true], ['Merged PRs', true], ['Pushes', true], ['Tokens', true], ['Est. cost', true]], data.engineers.map((item) =>
-      `<tr><th scope="row">${safe(item.label)}</th><td class="table-num">${n(item.completed)}</td><td class="table-num">${n(item.merged)}</td><td class="table-num">${n(item.pushes)}</td><td class="table-num">${n(item.tokens)}</td><td class="table-num">${money(item.pricedTokens ? item.cost : null)}</td></tr>`).join('')) : empty('No engineer activity for this selection.')}</section>`;
+      `<tr><th scope="row">${safe(item.label)}</th><td class="table-num">${n(item.completed)}</td><td class="table-num">${n(item.merged)}</td><td class="table-num">${pushes(item.pushes)}</td><td class="table-num">${n(item.tokens)}</td><td class="table-num">${money(item.pricedTokens ? item.cost : null)}</td></tr>`).join('')) : empty('No engineer activity for this selection.')}</section>`;
 }
 function byUsage(title, label, list) {
   return `<section class="panel"><div class="panel-head"><h2>${title}</h2></div>
@@ -280,12 +431,15 @@ function render() {
   choices('#engineer', 'All engineers', data.engineerOptions.map(named), engineer);
   choices('#source', 'All sources', data.sourceOptions.map(named), source);
   const views = {
-    overview: () => `${stats()}<div class="overview-grid">${activityPanel()}${distribution()}</div><div class="overview-grid lower">${changes()}${outcomes()}</div>${recent(false)}`,
+    overview: () => `${usageSummary()}${stats()}<div class="overview-grid">${activityPanel()}${distribution()}</div>${signals()}<div class="overview-grid lower">${days === 1 ? "" : changes()}${outcomes()}</div>${recent(false)}`,
+    usage,
     tasks: () => `<div class="stack">${recent(true)}${delivery()}</div>`,
     engineers: () => `<div class="overview-grid">${activityPanel()}${distribution()}</div>${engineers()}`,
     sources,
   };
   $('#content').innerHTML = views[page]();
+  const scroll = $('.mix-scroll');
+  if (scroll) scroll.scrollLeft = scroll.scrollWidth;
 }
 
 async function load(refresh = false, reuse = false) {
@@ -297,9 +451,9 @@ async function load(refresh = false, reuse = false) {
     const input = { days, project, source, engineer };
     let result = await call('snapshot', { ...input, refresh, reuse, preview: !data });
     if (request !== sequence) return;
-    if (result.githubPending) {
+    if (result.githubPending || result.accountPending) {
       data = result;
-      $('#notice').textContent = 'Local activity ready · Syncing GitHub…';
+      $('#notice').textContent = 'Syncing account…';
       render();
       result = await call('snapshot', { ...input, reuse: true });
     }
@@ -340,6 +494,15 @@ document.addEventListener('click', (event) => {
     else vscode.postMessage({ action: 'open', input: { url: link.href } });
   }
   if (!button) return;
+  if (button.dataset.step) {
+    const selected = $('.mix [aria-pressed="true"]');
+    const target = button.dataset.step === '1' ? selected.nextElementSibling : selected.previousElementSibling;
+    if (target) {
+      inspect({ target });
+      target.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+      if (button.disabled) target.focus();
+    }
+  }
   if (button.hasAttribute('data-more')) { taskLimit += 40; render(); }
   if (button.dataset.github) void changeAccount(button.dataset.github);
   if (button.dataset.project) {
@@ -348,6 +511,7 @@ document.addEventListener('click', (event) => {
   }
   if (button.dataset.page) {
     page = button.dataset.page;
+    window.scrollTo(0, 0);
     render();
   }
   if (button.dataset.days) {
@@ -369,14 +533,34 @@ async function changeAccount(github) {
   } catch (error) { $('#notice').textContent = error.message; }
   finally { actions.forEach(button => { button.disabled = false; }); }
 }
-function inspect({ target }) {
+function inspect({ target, type }) {
   const bar = target.closest('[data-day]');
-  if (!bar) return;
+  if (!bar || (type === 'pointerover' && bar.matches('.mix .stick'))) return;
+  if (bar.matches('.mix .stick') && bar.tabIndex !== 0) {
+    const previous = $('.mix [aria-pressed="true"]');
+    previous.tabIndex = -1;
+    previous.setAttribute('aria-pressed', 'false');
+    bar.tabIndex = 0;
+    bar.setAttribute('aria-pressed', 'true');
+    $('[data-step="-1"]').disabled = !bar.previousElementSibling;
+    $('[data-step="1"]').disabled = !bar.nextElementSibling;
+  }
   const note = $('.day-note');
   if (note) note.textContent = bar.getAttribute('aria-label');
 }
 $('#content').addEventListener('pointerover', inspect);
 $('#content').addEventListener('focusin', inspect);
+$('#content').addEventListener('click', inspect);
+$('#content').addEventListener('keydown', event => {
+  const bar = event.target.closest('.mix .stick');
+  if (!bar) return;
+  const next = { ArrowLeft: bar.previousElementSibling, ArrowRight: bar.nextElementSibling,
+    Home: bar.parentElement.firstElementChild, End: bar.parentElement.lastElementChild };
+  if (Object.hasOwn(next, event.key)) {
+    event.preventDefault();
+    next[event.key]?.focus();
+  }
+});
 $('#content').addEventListener('change', ({ target }) => {
   if (target.id !== 'metric') return;
   metric = target.value;
@@ -409,5 +593,11 @@ document.addEventListener('submit', async (event) => {
   }
 });
 
+// Keep reset times current without moving focus or touching an open review.
+setInterval(() => {
+  if (document.hidden || !data) return;
+  const panel = $('.allowance');
+  if (panel) panel.outerHTML = capacity();
+}, 30_000);
 render();
 void load();

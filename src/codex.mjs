@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
-import { createInterface } from 'node:readline';
+import zlib from 'node:zlib';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { count, idFor, iso, repository, taskKey } from './events.mjs';
@@ -8,7 +8,46 @@ import { count, idFor, iso, repository, taskKey } from './events.mjs';
 const counters = {
   input: 'input_tokens', cached: 'cached_input_tokens', cacheWrite: 'cache_write_input_tokens', output: 'output_tokens',
 };
-const linesOfInterest = /"(?:session_meta|turn_context|task_started|task_complete|turn_started|turn_complete|token_usage_record|token_count)"\s*[,}]/;
+const linesOfInterest = /"(?:session_meta|turn_context|task_started|task_complete|turn_started|turn_complete|token_usage_record|token_count|turn_aborted|item_completed)"\s*[,}]/;
+
+const elapsed = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+// Codex rolls older JSONL into Zstandard files. Skip irrelevant oversized
+// messages before decoding them and keep memory bounded while streaming.
+async function* sessionLines(path, size) {
+  const compressed = path.endsWith('.zst');
+  if (compressed && !zlib.createZstdDecompress) throw new Error('Zstandard support requires Node 22.15 or newer.');
+  const file = createReadStream(path, { end: Math.max(0, size - 1), highWaterMark: 512 * 1024 });
+  const stream = compressed ? zlib.createZstdDecompress({ chunkSize: 256 * 1024 }) : file;
+  if (compressed) {
+    file.on('error', error => stream.destroy(error));
+    file.pipe(stream);
+  }
+  let fragments = [], length = 0;
+  try {
+    for await (const chunk of stream) {
+      let start = 0;
+      while (start < chunk.length) {
+        const stop = chunk.indexOf(10, start);
+        const part = chunk.subarray(start, stop < 0 ? chunk.length : stop);
+        length += part.length;
+        if (length <= 16 * 1024 * 1024) {
+          if (stop < 0) fragments.push(part);
+          else {
+            const bytes = fragments.length ? Buffer.concat([...fragments, part], length) : part;
+            const head = bytes.toString('utf8', 0, 512);
+            if (linesOfInterest.test(head)) yield bytes.length <= 512 ? head : bytes.toString('utf8');
+          }
+        }
+        if (stop < 0) break;
+        start = stop + 1;
+        fragments = [];
+        length = 0;
+      }
+    }
+    if (length && length <= 16 * 1024 * 1024) yield Buffer.concat(fragments, length).toString('utf8');
+  } finally { file.destroy(); }
+}
 
 export async function parseCodex(lines, path = '', limits = []) {
   let meta = {};
@@ -18,6 +57,8 @@ export async function parseCodex(lines, path = '', limits = []) {
   const entries = [];
   for await (const line of lines) {
     if (!linesOfInterest.test(line.slice(0, 512))) continue;
+    if (line.slice(0, 512).includes('"item_completed"') &&
+      !/"(?:CommandExecution|McpToolCall|FileChange|ContextCompaction)"/.test(line.slice(0, 1024))) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     const p = row.payload ?? {};
@@ -59,14 +100,30 @@ export async function parseCodex(lines, path = '', limits = []) {
         limits.push({ account, meter: rate.limit_id || 'codex', minutes, end: end * 1000, at: Date.parse(at), used });
       }
     }
-    if (row.type === 'event_msg' && ['task_complete', 'turn_complete'].includes(p.type) && taskId && !isChild && !p.status?.match?.(/abort|fail|cancel|interrupt/i)) {
-      entries.push({ ...props, type: 'completed', id: `codex:done:${turnId}` });
+    if (row.type === 'event_msg' && p.type === 'item_completed') {
+      const item = p.item;
+      const kind = item?.type;
+      if (!['CommandExecution', 'McpToolCall', 'FileChange', 'ContextCompaction'].includes(kind)) continue;
+      // Only counts leave this parser. Never persist paths, patches, arguments or tool output.
+      const ok = item.status === 'completed' && !(kind === 'CommandExecution' && item.exit_code != null && item.exit_code !== 0);
+      if (kind !== 'ContextCompaction' && !['completed', 'failed'].includes(item.status)) continue;
+      const files = kind === 'FileChange' && ok ? Object.keys(item.changes ?? {}).length : 0;
+      entries.push({ ...props, type: 'action', kind, ok, files,
+        id: `codex:action:${turnId}:${item.id || row.ordinal || at}` });
+      continue;
+    }
+    if (row.type === 'event_msg' && ['task_complete', 'turn_complete', 'turn_aborted'].includes(p.type) && taskId && !isChild) {
+      const interrupted = p.type === 'turn_aborted' || p.status?.match?.(/abort|fail|cancel|interrupt/i);
+      entries.push({ ...props, type: interrupted ? 'interrupted' : 'completed', id: `codex:${interrupted ? 'stop' : 'done'}:${turnId}`,
+        durationMs: elapsed(p.duration_ms), firstMs: elapsed(p.time_to_first_token_ms) });
       continue;
     }
     if (row.type === 'token_usage_record' && p.usage) {
       const values = Object.fromEntries(Object.entries(counters).map(([key, field]) => [key, count(p.usage[field])]));
       if (values.input + values.output) entries.push({
-        ...props, ...values, type: 'usage', structured: true, id: `codex:response:${p.response_id || `${session}:${row.ordinal ?? row.timestamp}`}`,
+        ...props, ...values, reasoning: p.usage.reasoning_output_tokens == null
+          ? null : Math.min(values.output, count(p.usage.reasoning_output_tokens)),
+        type: 'usage', structured: true, id: `codex:response:${p.response_id || `${session}:${row.ordinal ?? row.timestamp}`}`,
       });
       continue;
     }
@@ -92,11 +149,13 @@ export async function parseCodex(lines, path = '', limits = []) {
 export function createCodexReader(indexDirectory) {
   const cache = new Map();
   let previousRoot;
-  return async function readCodex(root, cutoff, engineer) {
+  return async function readCodex(root, cutoff, engineer, now = Infinity, archiveRoot) {
     if (root !== previousRoot) cache.clear();
     previousRoot = root;
     const files = [];
-    const folders = [root];
+    // Codex moves archived threads to a sibling directory. Read both in a
+    // single pass so a move during a scan cannot double-count a response.
+    const folders = archiveRoot && archiveRoot !== root ? [root, archiveRoot] : [root];
     while (folders.length) {
       const folder = folders.pop();
       let children;
@@ -105,28 +164,32 @@ export function createCodexReader(indexDirectory) {
       for (const child of children) {
         const path = join(folder, child.name);
         if (child.isDirectory()) folders.push(path);
-        if (child.isFile() && child.name.endsWith('.jsonl')) files.push(path);
+        if (child.isFile() && /\.jsonl(?:\.zst)?$/.test(child.name)) files.push(path);
       }
     }
     const result = new Map();
-    const limits = new Map();
+    // Many thousands of responses can carry the same reset window. Only
+    // first and last observations per exact deadline are used for coverage.
+    const intervals = new Map();
+    const strings = new Map();
+    const fields = ['taskId', 'account', 'session', 'root', 'title', 'repository', 'branch', 'model', 'effort', 'kind'];
     let readFiles = 0;
     let skipped = 0;
+    let compressedFiles = 0;
+    let archivedFiles = 0;
     const read = async (path) => {
       try {
         const metadata = await stat(path);
-        if (metadata.mtimeMs < cutoff) return;
-        readFiles++;
-        const version = `2:${metadata.mtimeMs}:${metadata.size}`;
-        if (cache.get(path)?.version !== version) {
+        if (metadata.mtimeMs < cutoff) { cache.delete(path); return; }
+        const version = `4:${metadata.mtimeMs}:${metadata.size}`;
+        let entry = cache.get(path);
+        if (entry?.version !== version || entry.engineer !== engineer) {
           const indexFile = indexDirectory && join(indexDirectory, `${idFor(path)}.json`);
           const stored = indexFile ? await readFile(indexFile, 'utf8').then(JSON.parse).catch(() => null) : null;
           let record = stored?.version === version && Array.isArray(stored.events) && Array.isArray(stored.limits) ? stored : null;
           if (!record) {
-            const stream = createReadStream(path, { encoding: 'utf8', end: Math.max(0, metadata.size - 1), highWaterMark: 512 * 1024 });
-            const lines = createInterface({ input: stream, crlfDelay: Infinity });
             const observations = [];
-            const events = await parseCodex(lines, path, observations);
+            const events = await parseCodex(sessionLines(path, metadata.size), path.replace(/\.zst$/, ''), observations);
             record = { version, events, limits: observations };
             if (indexFile) {
               const tmp = join(indexDirectory, `.${randomUUID()}.tmp`);
@@ -135,15 +198,33 @@ export function createCodexReader(indexDirectory) {
                 .then(() => rename(tmp, indexFile)).catch(() => {});
             }
           }
-          cache.set(path, record);
+          // Coalesce repeated project/session fields once, rather than copying
+          // full event objects into new caches on every filter change.
+          for (const event of record.events) {
+            event.engineer = engineer;
+            for (const field of fields) {
+              const value = event[field];
+              if (!value) continue;
+              if (strings.has(value)) event[field] = strings.get(value);
+              else strings.set(value, value);
+            }
+          }
+          entry = { ...record, engineer };
+          cache.set(path, entry);
         }
-        for (const event of cache.get(path).events) {
-          if (+new Date(event.at) >= cutoff) result.set(event.id, { ...event, engineer });
+        readFiles++;
+        if (path.endsWith('.zst')) compressedFiles++;
+        if (archiveRoot && path.startsWith(join(archiveRoot, '/'))) archivedFiles++;
+        for (const event of entry.events) {
+          if (Date.parse(event.at) >= cutoff) result.set(event.id, event);
         }
-        for (const observation of cache.get(path).limits) {
-          if (observation.at < cutoff) continue;
-          const key = JSON.stringify(observation);
-          limits.set(key, observation);
+        for (const observation of entry.limits) {
+          if (observation.at < cutoff || observation.at > observation.end + 90_000 || observation.at > now) continue;
+          const key = JSON.stringify([observation.account, observation.meter, observation.minutes, observation.end]);
+          const pair = intervals.get(key);
+          if (!pair) intervals.set(key, [observation, observation]);
+          else if (observation.at < pair[0].at) pair[0] = observation;
+          else if (observation.at >= pair[1].at) pair[1] = observation;
         }
       } catch { skipped++; }
     };
@@ -155,6 +236,7 @@ export function createCodexReader(indexDirectory) {
     for (const [path, entry] of cache) {
       if (!knownFiles.has(path) || (!entry.events.length && !entry.limits.length)) cache.delete(path);
     }
-    return { events: [...result.values()], limits: [...limits.values()], readFiles, skipped };
+    const limits = [...intervals.values()].flatMap(([first, last]) => first.at === last.at ? [last] : [first, last]);
+    return { events: [...result.values()], limits, readFiles, skipped, compressedFiles, archivedFiles };
   };
 }

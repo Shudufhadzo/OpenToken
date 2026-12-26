@@ -75,7 +75,7 @@ export async function readGitHub(repo, cutoff, read = readPage) {
       title: `Push to ${item.ref.slice(11)}`,
       url: /^[a-f0-9]{40}$/i.test(item.after ?? '') ? `https://github.com/${name}/commit/${item.after}` : '',
     }));
-  return { pullRequests, pushes, errors };
+  return { pullRequests, pushes, errors, pushUnavailable: activity.status === 'rejected' };
 }
 
 // Pin the authenticated account by GitHub ID. A CLI account switch must never
@@ -93,15 +93,22 @@ export async function signedInAccount(read = readPage) {
 const authoredPulls = `query OpenToken($cursor:String) {
   viewer {
     id login
-    pullRequests(first:100, after:$cursor, orderBy:{field:UPDATED_AT, direction:DESC}) {
+    pullRequests(first:16, after:$cursor, orderBy:{field:UPDATED_AT, direction:DESC}) {
       nodes {
         number title state createdAt updatedAt closedAt mergedAt headRefName headRefOid
+        isDraft additions deletions changedFiles reviewDecision commits { totalCount }
+        statusCheckRollup { state }
         author { login } repository { nameWithOwner } headRepository { nameWithOwner }
       }
       pageInfo { hasNextPage endCursor }
     }
   }
 }`;
+
+// A rollup on 100 PRs can time out on large repositories. If GitHub
+// rejects the detailed fields, keep the original delivery feed available.
+const basicPulls = authoredPulls.replace('first:16', 'first:100')
+  .replace(/isDraft[\s\S]*?statusCheckRollup \{ state \}/, '');
 
 function accountPull(item, login) {
   const name = repository(item?.repository?.nameWithOwner);
@@ -112,6 +119,8 @@ function accountPull(item, login) {
     branch: text(item.headRefName, 255), headRepository: repository(item.headRepository?.nameWithOwner), head: text(item.headRefOid),
     at: iso(item.createdAt), updatedAt: iso(item.updatedAt), closedAt: iso(item.closedAt), mergedAt: iso(item.mergedAt),
     status: item.mergedAt ? 'Merged' : item.state === 'CLOSED' ? 'Closed' : 'Open',
+    draft: item.isDraft, additions: item.additions, deletions: item.deletions, files: item.changedFiles,
+    commits: item.commits?.totalCount, checks: item.statusCheckRollup?.state, review: item.reviewDecision,
   };
 }
 
@@ -131,7 +140,39 @@ async function accountPushes(login, cutoff, read) {
       url: /^[a-f0-9]{40}$/i.test(head) ? `https://github.com/${name}/commit/${head}` : '',
     });
   }
-  return { pushes: [...pushes.values()], capped: result.capped || result.items.length >= 300 };
+  return { pushes: [...pushes.values()], capped: result.capped || result.items.length >= 300,
+    oldest: Date.parse(result.items.at(-1)?.created_at) };
+}
+
+// Open work is a point-in-time queue. Fetch independently of the date cutoff
+// so a quiet week does not hide a PR awaiting action.
+async function readOpenWork(account, read) {
+  const from = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const query = `query OpenTokenQueue($from:DateTime!) {
+    viewer {
+      id login
+      contributionsCollection(from:$from) {
+        totalCommitContributions totalIssueContributions totalPullRequestReviewContributions
+        totalPullRequestContributions
+      }
+      backlog:pullRequests(first:20, states:OPEN, orderBy:{field:UPDATED_AT,direction:DESC}) {
+        totalCount
+        nodes {
+          number title state createdAt updatedAt isDraft reviewDecision statusCheckRollup { state }
+          author { login } repository { nameWithOwner }
+        }
+      }
+    }
+  }`;
+  const { items } = await read('graphql', { query, from }, 20_000);
+  const viewer = items?.data?.viewer;
+  if (!viewer || viewer.id !== account.id || viewer.login !== account.login) throw Error();
+  if (!viewer.backlog) return {};
+  const c = viewer.contributionsCollection;
+  return { openPulls: viewer.backlog.nodes.map(node => accountPull(node, account.login)).filter(Boolean),
+    openCount: viewer.backlog.totalCount,
+    contributions: c ? { commits: c.totalCommitContributions, issues: c.totalIssueContributions,
+      reviews: c.totalPullRequestReviewContributions, pulls: c.totalPullRequestContributions } : null };
 }
 
 export async function readAccountActivity(account, cutoff, read = readPage) {
@@ -144,16 +185,24 @@ export async function readAccountActivity(account, cutoff, read = readPage) {
   // the viewer's stable identity on the authenticated PR connection.
   if (!id || !login || !/^[a-z0-9-]+$/i.test(login)) throw new Error('Reconnect GitHub in Sources.');
   const activity = accountPushes(login, cutoff, read).catch(() => null);
+  const queue = readOpenWork(account, read).catch(() => null);
   let verified = false;
+  let query = authoredPulls;
   for (let page = 0; page < pageLimit; page++) {
     try {
       const remaining = deadline - Date.now();
       if (remaining < 1000) throw new Error();
-      const { items } = await read('graphql', { query: authoredPulls, ...(cursor ? { cursor } : {}) }, remaining);
+      const request = () => read('graphql', { query, ...(cursor ? { cursor } : {}) }, Math.max(1, deadline - Date.now()));
+      const { items } = await request().catch(error => {
+        if (query === basicPulls || deadline - Date.now() < 1000) throw error;
+        query = basicPulls;
+        errors.push('Some GitHub check and change details are unavailable.');
+        return request();
+      });
       const viewer = items?.data?.viewer;
       if (!viewer?.id) throw new Error();
       if (viewer.id !== id || viewer.login !== login) {
-        return { pullRequests: [], pushes: [], errors: [`GitHub sign-in changed. Reconnect in Sources or switch back to @${login}.`] };
+        return { pullRequests: [], pushes: [], pushUnavailable: true, errors: [`GitHub sign-in changed. Reconnect in Sources or switch back to @${login}.`] };
       }
       verified = true;
       const { nodes, pageInfo } = viewer.pullRequests;
@@ -174,6 +223,8 @@ export async function readAccountActivity(account, cutoff, read = readPage) {
   }
   const events = verified ? await activity : null;
   if (!events) errors.push('Push events unavailable.');
-  else if (events.capped) errors.push('Push event history is partial.');
-  return { pullRequests: [...pulls.values()], pushes: events?.pushes ?? [], errors };
+  const current = verified ? await queue : {};
+  if (!current) errors.push('The open pull request queue is unavailable.');
+  return { pullRequests: [...pulls.values()], pushes: events?.pushes ?? [], ...current, errors, pushUnavailable: !events,
+    pushCutoff: events?.capped ? (events.oldest || Date.now()) : null };
 }

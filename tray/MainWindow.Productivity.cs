@@ -16,36 +16,10 @@ public sealed partial class MainWindow
     private void RenderProductivity(Dashboard report)
     {
         var info = report.Insights;
-        var total = report.Totals;
         var summary = report.DailySummary;
         var connected = HasDelivery(report);
-        var daily = report.Daily;
-        var mergeTime = info.MedianMergeHours is double hours
-            ? hours < 1 ? $"{hours * 60:0} min" : hours < 24 ? $"{hours:0.#} h" : $"{hours / 24:0.#} d"
-            : null;
-        OverviewMetrics.Children.Clear();
-        AddMetric("Completed tasks", $"{summary.Completed:N0}", $"{info.ActiveDays} of {daily.Length} days with completions",
-            daily.Select(day => (double)day.Completed), UsageAccent);
-        if (connected)
-        {
-            var detail = report.GithubPending ? "Syncing GitHub…" : report.GithubPartial ? "Partial data · See Sources"
-                : $"{report.PushCount:N0} observed pushes" + (mergeTime is not null && wideDashboard ? $" · {mergeTime} median merge" : "");
-            AddMetric("Merged PRs", report.GithubPending || (report.GithubPartial && report.Merged == 0)
-                    ? "—" : $"{report.Merged:N0}", detail, daily.Select(day => (double)day.Merges), DeliveryAccent);
-        }
-        else
-        {
-            AddMetric("Tokens per task", summary.TokensPerTask is double average ? Compact(average) : "—",
-                $"{summary.TasksWithUsage:N0} tasks with usage", daily.Select(day => day.TokensPerTask ?? 0), DeliveryAccent);
-        }
-        AddMetric("Total tokens", Compact(total.Tokens), $"{Compact(total.Cached)} cached input",
-            daily.Select(day => (double)day.Tokens), ChartGold);
-        AddMetric("Estimated cost", total.PricedTokens > 0 ? ChartCost(total.Cost) : "—",
-            total.Tokens > 0 ? $"{(double)total.PricedTokens / total.Tokens:P0} of tokens priced" : "No usage recorded",
-            daily.Select(day => day.EstimatedCost ?? 0), ReviewAccent);
-        ArrangeCards(OverviewMetrics, wideDashboard ? 4 : 2);
-        RenderDistribution(report);
-        RenderChanges(report);
+        Highlights.Children[0].Visibility = report.Daily.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+        if (report.Daily.Length > 1) RenderChanges(report);
         RenderReviewCoverage(report);
         RenderTokenOutcomes(report);
         CostBreakdown.Children.Clear();
@@ -55,55 +29,8 @@ public sealed partial class MainWindow
         if (connected)
         {
             CostBreakdown.Children.Add(Row("Cost per merged PR", $"{summary.PricedMerges:N0} of {summary.Merges:N0} merges priced", ChartCost(summary.CostPerMerge)));
-            CostBreakdown.Children.Add(Row("Median time to merge", $"Opened to merged · {info.TimedMerges:N0} PRs", mergeTime ?? "—"));
+            CostBreakdown.Children.Add(Row("Median time to merge", $"Opened to merged · {info.TimedMerges:N0} PRs", Duration(info.MedianMergeHours * 3600000)));
         }
-    }
-
-    private void AddMetric(string label, string value, string note, IEnumerable<double> series, Brush accent)
-    {
-        var body = new StackPanel { Spacing = 3 };
-        var heading = Caption(label);
-        heading.FontWeight = FontWeights.SemiBold;
-        heading.FontSize = 13;
-        body.Children.Add(heading);
-        var numbers = new Grid { ColumnSpacing = 6 };
-        numbers.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        numbers.ColumnDefinitions.Add(new ColumnDefinition());
-        var number = new TextBlock { Text = value, FontWeight = FontWeights.SemiBold, FontSize = wideDashboard ? 28 : 22 };
-        numbers.Children.Add(number);
-        var values = series.ToArray();
-        var peak = values.DefaultIfEmpty(0).Max();
-        if (wideDashboard && peak > 0 && values.Length > 1)
-        {
-            var line = new Polyline { Stroke = accent, StrokeThickness = 2.3, StrokeLineJoin = PenLineJoin.Round };
-            for (var i = 0; i < values.Length; i++)
-                line.Points.Add(new Point(2 + 80d * i / (values.Length - 1), 25 - 22 * values[i] / peak));
-            var plot = new Canvas { Width = 84, Height = 28 };
-            plot.Children.Add(line);
-            var spark = new Viewbox { MaxWidth = 82, MaxHeight = 28, Child = plot, HorizontalAlignment = HorizontalAlignment.Right };
-            ToolTipService.SetToolTip(spark, $"Daily {label.ToLowerInvariant()}");
-            Grid.SetColumn(spark, 1);
-            numbers.Children.Add(spark);
-        }
-        body.Children.Add(numbers);
-        body.Children.Add(Caption(note));
-        var card = new Border { Style = (Style)Layout.Resources["Card"], Child = body, Padding = new Thickness(wideDashboard ? 15 : 11, 10, 12, 11) };
-        AutomationProperties.SetName(card, $"{label}, {value}, {note}");
-        OverviewMetrics.Children.Add(card);
-    }
-
-    private void RenderDistribution(Dashboard report)
-    {
-        var byTask = report.Completed > 0;
-        var choices = report.Projects.Select(project => (project.Label, Value: byTask ? project.Completed : project.Tokens))
-            .Where(item => item.Value > 0).OrderByDescending(item => item.Value).ToArray();
-        DistributionTitle.Text = byTask ? "Tasks by project" : "Tokens by project";
-        Brush[] colors = [UsageAccent, DeliveryAccent, ChartGold, ReviewAccent];
-        var slices = choices.Take(colors.Length).Select((item, i) => new Slice(item.Label, item.Value, colors[i])).ToList();
-        if (choices.Length > colors.Length)
-            slices.Add(new Slice("Other projects", choices.Skip(colors.Length).Sum(item => item.Value), ChartNeutral));
-        DrawDonut(Distribution, slices.ToArray(), byTask ? "tasks" : "tokens",
-            "Completed tasks and recorded token use will appear here.", feature: true);
     }
 
     private void RenderChanges(Dashboard report)
@@ -161,7 +88,7 @@ public sealed partial class MainWindow
         var candidate = report.Tasks.FirstOrDefault(task => task.Id == info.ReviewId);
         NextReview.Visibility = candidate is null ? Visibility.Collapsed : Visibility.Visible;
         if (candidate is null) return;
-        var title = "Review largest unreviewed task  →";
+        var title = "Review largest task  →";
         NextReview.Content = Row(title, $"{candidate.Title} · {Compact(info.ReviewTokens)} tokens");
         AutomationProperties.SetName(NextReview, $"Review {candidate.Title}, {info.ReviewTokens:N0} tokens");
     }
@@ -169,7 +96,7 @@ public sealed partial class MainWindow
     private void ReviewNext(object sender, RoutedEventArgs args)
     {
         if (data?.Tasks.FirstOrDefault(task => task.Id == data.Insights.ReviewId) is not { } task) return;
-        Sections.SelectedItem = TasksTab;
+        Navigate("tasks");
         OpenReview(task);
     }
 }

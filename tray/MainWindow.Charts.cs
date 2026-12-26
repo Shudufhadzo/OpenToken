@@ -16,7 +16,7 @@ public sealed partial class MainWindow
 {
     private readonly Dictionary<string, string> sectionMetrics = new()
     {
-        ["overview"] = "work", ["tasks"] = "tokens-per-task", ["engineers"] = "compare-costs",
+        ["trends"] = "work", ["tasks"] = "tokens-per-task", ["engineers"] = "compare-costs",
     };
     private DailyMetrics[] chartDays = [];
     private int trendDay = -1;
@@ -86,7 +86,7 @@ public sealed partial class MainWindow
             TrendLegend.Children.Add(KeyLabel(work ? "Editor tasks" : "Cost per task", Mint));
             if (other is not null) TrendLegend.Children.Add(KeyLabel(work ? "Merged PRs" : "Cost per merged PR", Lilac));
         }
-        DrawDaily(TrendPlot, chartDays, bars, other, format, metric == "cost-per-merge" ? LilacBar : MintBar, LilacBar,
+        dayHighlight = DrawDaily(TrendPlot, chartDays, bars, other, format, metric == "cost-per-merge" ? LilacBar : MintBar, LilacBar,
             select: index => { trendDay = index; UpdateDayDetail(); },
             firstLabel: work ? "tasks" : "per task", secondLabel: work ? "merged" : "per merged PR");
         UpdateDayDetail();
@@ -151,12 +151,12 @@ public sealed partial class MainWindow
         _ => Currency(value.Value),
     };
 
-    private void DrawDaily(Canvas plot, DailyMetrics[] days, double?[] first, double?[]? second,
+    private Border? DrawDaily(Canvas plot, DailyMetrics[] days, double?[] first, double?[]? second,
         Func<double, string> format, Brush color, Brush comparison, Action<int>? select = null,
-        string firstLabel = "pushes", string secondLabel = "merged")
+        string firstLabel = "pushes", string secondLabel = "merged", Brush? outputColor = null)
     {
         plot.Children.Clear();
-        if (plot.ActualWidth < 100 || days.Length == 0) return;
+        if (plot.ActualWidth < 100 || days.Length == 0) return null;
         const double left = 52, top = 11, footer = 24, right = 7;
         var width = plot.ActualWidth - left - right;
         var height = plot.Height - top - footer;
@@ -176,10 +176,11 @@ public sealed partial class MainWindow
             label.Width = left - 6;
             Place(plot, label, 0, Math.Max(0, y - 7));
         }
+        Border? highlight = null;
         if (select is not null)
         {
-            dayHighlight = new Border { Width = slot, Height = height, Background = HeroRule, CornerRadius = new CornerRadius(6), Visibility = Visibility.Collapsed };
-            Place(plot, dayHighlight, left, top);
+            highlight = new Border { Width = slot, Height = height, Background = HeroRule, CornerRadius = new CornerRadius(6), Visibility = Visibility.Collapsed };
+            Place(plot, highlight, left, top);
         }
         if (!hasValue)
         {
@@ -194,7 +195,21 @@ public sealed partial class MainWindow
             var x = left + i * slot;
             var barWidth = Math.Max(1, Math.Min(plot.Height >= 180 ? 64 : 38, slot * .68));
             var offset = x + (slot - barWidth) / 2;
-            if (second is null)
+            if (outputColor is not null)
+            {
+                var day = days[i];
+                Segment(0, day.Input - day.Cached, color);
+                Segment(day.Input - day.Cached, day.Input, comparison);
+                Segment(day.Input, day.Tokens, outputColor);
+
+                void Segment(long start, long end, Brush brush)
+                {
+                    if (end <= start || axis <= 0) return;
+                    Place(plot, new Border { Width = barWidth, Height = height * (end - start) / axis, Background = brush },
+                        offset, top + height * (1 - end / axis));
+                }
+            }
+            else if (second is null)
             {
                 PlotBar(first[i], offset, barWidth, color);
             }
@@ -220,7 +235,7 @@ public sealed partial class MainWindow
             var target = new Border { Width = slot, Height = height, Background = new SolidColorBrush(Colors.Transparent) };
             var parts = formatValue(first[i]);
             if (second is not null) parts = $"{parts} {firstLabel} · {formatValue(second[i])} {secondLabel}";
-            var details = $"{ShortDate(days[i].Date!)} · {parts}";
+            var details = outputColor is null ? $"{ShortDate(days[i].Date!)} · {parts}" : UsageDayText(days[i]);
             ToolTipService.SetToolTip(target, details);
             AutomationProperties.SetName(target, details);
             if (select is not null)
@@ -230,6 +245,8 @@ public sealed partial class MainWindow
             }
             Place(plot, target, x, top);
         }
+
+        return highlight;
 
         string formatValue(double? value) => value is double amount ? format(amount) : "No value";
         void PlotBar(double? value, double x, double w, Brush brush)
@@ -271,17 +288,19 @@ public sealed partial class MainWindow
         DeliveryChart.Children.Clear();
         if (snapshot.PushCount + snapshot.Merged == 0)
         {
-            DeliveryChart.Children.Add(Caption("No pushes or merges in this selection."));
+            DeliveryChart.Children.Add(Caption(snapshot.GithubPending ? "Syncing…" :
+                snapshot.GithubPushUnavailable ? "Pushes unavailable" : "No pushes or merges in this selection."));
             return;
         }
         var plot = new Canvas { Height = 112, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var first = snapshot.Daily.Select(day => (double?)day.Pushes).ToArray();
+        var first = snapshot.Daily.Select(day => snapshot.GithubPushUnavailable ? null : (double?)day.Pushes).ToArray();
         var second = snapshot.Daily.Select(day => (double?)day.Merges).ToArray();
         plot.SizeChanged += (_, _) => DrawDaily(plot, snapshot.Daily, first, second, Compact, UsageAccent, DeliveryAccent);
         var content = new StackPanel { Spacing = 4 };
         content.Children.Add(plot);
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-        legend.Children.Add(KeyLabel("Pushes", UsageAccent));
+        legend.Children.Add(KeyLabel(snapshot.GithubPushUnavailable ? "Pushes · unavailable" :
+            snapshot.GithubPushPartial ? "Pushes · partial" : "Pushes", UsageAccent));
         legend.Children.Add(KeyLabel("Merged PRs", DeliveryAccent));
         content.Children.Add(legend);
         DeliveryChart.Children.Add(content);
@@ -379,7 +398,7 @@ public sealed partial class MainWindow
         return label;
     }
 
-    private sealed record Rank(string Label, double Value, double? Second = null);
+    private sealed record Rank(string Label, double Value, double? Second = null, double? TokenShare = null);
 
     private void DrawRank(StackPanel chart, Rank[] ranks, Func<double, string> format, Brush primary, Brush? secondary = null)
     {
@@ -407,6 +426,16 @@ public sealed partial class MainWindow
             text.FontSize = 11;
             Grid.SetColumn(text, 2);
             row.Children.Add(text);
+            if (rank.TokenShare is double share)
+            {
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
+                var percent = Caption($"{share:P1}");
+                percent.FontSize = 11;
+                percent.TextAlignment = TextAlignment.Right;
+                AutomationProperties.SetName(percent, $"{share:P1} of completed-task tokens");
+                Grid.SetColumn(percent, 3);
+                row.Children.Add(percent);
+            }
             chart.Children.Add(row);
         }
 

@@ -1,5 +1,6 @@
 import { reviewOptions } from './events.mjs';
-import { efficiency, resetAnalytics } from './insights.mjs';
+import { activity, pullSignals } from './activity.mjs';
+import { efficiency, resetAnalytics, taskSizeDistribution } from './insights.mjs';
 
 export const standardRates = {
   'gpt-6.2-astra': [8, 0.4, 40, 10], 'gpt-6.2-sol': [2, 0.1, 10, 2.5],
@@ -34,7 +35,8 @@ function addUsage(target, event, cost) {
   target.tokens += tokens;
   target.input += event.input;
   target.output += event.output;
-  target.cached += event.cached ?? 0;
+  // Legacy counter deltas can reset separately. Cache reads are part of input.
+  target.cached += Math.min(event.cached ?? 0, event.input);
   if (cost != null) {
     target.cost += cost;
     target.pricedTokens += tokens;
@@ -52,17 +54,19 @@ function projectOf(event) {
   };
 }
 
-const dailyTotals = () => ({ tokens: 0, completed: 0, tasksWithUsage: 0, taskTokens: 0, pricedTasks: 0, taskCost: 0, merges: 0, pricedMerges: 0, mergeCost: 0, pushes: 0 });
-function dailyMetrics(day) {
+const dailyTotals = () => ({ ...totals(), completed: 0, tasksWithUsage: 0, taskTokens: 0, pricedTasks: 0, taskCost: 0, merges: 0, pricedMerges: 0, mergeCost: 0, pushes: 0 });
+function dailyMetrics({ cost, ...day }) {
   return {
     ...day,
+    estimatedCost: day.pricedTokens ? cost : null,
     tokensPerTask: day.tasksWithUsage ? day.taskTokens / day.tasksWithUsage : null,
     costPerTask: day.pricedTasks ? day.taskCost / day.pricedTasks : null,
     costPerMerge: day.pricedMerges ? day.mergeCost / day.pricedMerges : null,
   };
 }
 
-export function summarize({ events, limits = [], pullRequests, pushes, reviews, settings, days, now, repo, source, project: selectedProject, engineer: selectedEngineer }) {
+export function summarize({ events, limits = [], pullRequests, pushes, reviews, settings, days, now, repo, source, project: selectedProject,
+  engineer: selectedEngineer, openPulls, openCount, contributions }) {
   const format = new Intl.DateTimeFormat('en-CA', { timeZone: settings.timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const dayKey = (when) => format.format(typeof when === 'number' ? when : Date.parse(when));
   const today = new Date(dayKey(now) + 'T00:00:00Z');
@@ -70,8 +74,8 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     const date = new Date(+today - (days - i - 1) * 86_400_000).toISOString().slice(0, 10);
     return [date, { date, useful: 0, waste: 0, unreviewed: 0 }];
   }));
-  const trend = new Map([...series.keys()].map((date) => [date, { date, ...dailyTotals(), estimatedCost: null }]));
-  const inRange = (date) => !!date && series.has(dayKey(date));
+  const trend = new Map([...series.keys()].map((date) => [date, { date, ...dailyTotals() }]));
+  const inRange = (date) => !!date && Date.parse(date) <= now && series.has(dayKey(date));
   const overrides = settings.rates ?? {};
   const rates = Object.assign(Object.create(null), standardRates, overrides);
   const total = totals();
@@ -131,6 +135,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     if (review.prId) linkedTaskCounts.set(review.prId, (linkedTaskCounts.get(review.prId) ?? 0) + 1);
   }
 
+  const knownProjects = new Map();
   function resolveEvent(raw) {
     const root = roots.get(raw.taskId);
     let event = raw.isChild && root ? { ...raw, repository: root.repository, branch: root.branch, title: root.title, engineer: root.engineer } : raw;
@@ -140,8 +145,11 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     const attributedRepository = root?.repository || linkedPr?.repository;
     if (!event.repository && attributedRepository) event = { ...event, repository: attributedRepository };
     const at = Date.parse(event.at);
-    const date = at >= now - (days + 1) * dayMilliseconds ? dayKey(at) : '';
-    return { event, id, review, linkedPr, project: projectOf(event), at, date };
+    const date = at <= now && at >= now - (days + 1) * dayMilliseconds ? dayKey(at) : '';
+    const key = event.repository || event.project || event.title || '';
+    const projectKey = event.repository ? key : JSON.stringify([event.source, event.project, key]);
+    if (!knownProjects.has(projectKey)) knownProjects.set(projectKey, projectOf(event));
+    return { event, id, review, linkedPr, project: knownProjects.get(projectKey), at, date };
   }
   const resolvedEvents = events.map(resolveEvent);
   const completionDays = new Map();
@@ -151,6 +159,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   }
   const completionUsage = new Map();
   const selectedEvents = [];
+  const activityEvents = [];
   const comparedUsage = [];
 
   // Prefer a human-confirmed PR. A branch/actor/time match is a suggestion only.
@@ -174,6 +183,8 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
       comparedUsage.push({ event, cost, completed: !!event.taskId && event.at <= (completionDays.get(id) ?? '') });
     }
     if (!matchesPerson(event)) continue;
+    activityEvents.push(event);
+    if (event.type === 'action') continue;
     if (event.source === 'Codex') selectedEvents.push({ event, project, at });
     const projectTotals = projectGroup(project);
     const category = reviewOptions.includes(review.category) && event.taskId ? review.category : 'unreviewed';
@@ -185,12 +196,17 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     const task = tasks.get(id);
     const engineer = group(byEngineer, event.engineer || 'Unassigned');
     const tool = group(bySource, event.source);
+    if (event.type === 'interrupted' && !task.completedAt) task.status = 'Interrupted';
     if (event.type === 'completed') {
       if (!task.completedAt) {
         engineer.completed++;
         tool.completed++;
       }
       task.completedAt = completionDays.get(id);
+      if (event.at === task.completedAt) {
+        task.durationMs = event.durationMs;
+        task.firstMs = event.firstMs;
+      }
       task.status = 'Completed';
       if (!review.title && event.title) task.title = event.title;
     }
@@ -204,9 +220,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     }
     bucket[category] += tokens;
     series.get(date)[category] += tokens;
-    const day = trend.get(date);
-    day.tokens += tokens;
-    if (cost != null) day.estimatedCost = (day.estimatedCost ?? 0) + cost;
+    addUsage(trend.get(date), event, cost);
   }
 
   for (const task of tasks.values()) {
@@ -238,7 +252,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     engineerOptions.add(person(pr));
     if (!matchesPerson(pr)) continue;
     const linkedUsage = prUsage.get(pr.id);
-    delivery.push({ ...pr, linkedUsage, at: activityDate });
+    delivery.push({ ...pr, linkedUsage, at: activityDate, openedInRange: inRange(pr.at) });
     if (!inRange(pr.mergedAt)) continue;
     const day = trend.get(dayKey(pr.mergedAt));
     day.merges++;
@@ -278,6 +292,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   const pricedPerMillion = total.pricedTokens ? total.cost * 1e6 / total.pricedTokens : null;
   const taskList = [...tasks.values()].sort((a, b) => b.at.localeCompare(a.at));
   const completed = taskList.filter((task) => task.completedAt);
+  const taskSizes = [];
   for (const task of completed) {
     const totals = byProject.get(task.projectId);
     totals.completed++;
@@ -285,6 +300,7 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
     day.completed++;
     const usage = completionUsage.get(task.id);
     if (usage?.tokens > 0) {
+      taskSizes.push(usage.tokens);
       day.tasksWithUsage++;
       day.taskTokens += usage.tokens;
     }
@@ -300,11 +316,22 @@ export function summarize({ events, limits = [], pullRequests, pushes, reviews, 
   for (const day of trend.values()) for (const field of Object.keys(totalTrend)) totalTrend[field] += day[field];
   const dates = [...series.keys()];
   const daily = [...trend.values()].map(dailyMetrics);
-  const insights = productivity(daily, completed, mergeTimes);
+  const insights = productivity([...trend.values()], completed, mergeTimes);
   const comparison = efficiency(comparedUsage, rates, selectedEngineer);
+  for (const pr of openPulls ?? []) addRepository(pr.repository);
+  const queue = openPulls?.filter(pr => matchesRepository(pr.repository) && matchesPerson(pr) && matchesSource(pr));
+  const github = pullSignals(delivery, new Set(mergedPullRequests.map(pr => pr.id)), queue);
+  github.queuePartial = openCount > openPulls?.length;
+  if (!selectedProject && !repo && (!selectedEngineer || selectedEngineer === settings.localEngineer) && (!source || source === 'GitHub')) {
+    github.contributions = contributions;
+    if (openCount != null) github.open = openCount;
+  }
   return {
     totals: total, bucket, series: [...series.values()], pricedPerMillion, dates: [...series.keys()], timezone: settings.timezone,
     tasks: taskList, completed: completed.length,
+    activity: activity(activityEvents, taskList, settings.timezone, now),
+    github,
+    taskSizes: taskSizeDistribution(taskSizes),
     averageCompletedTokens: dailyMetrics(totalTrend).tokensPerTask,
     daily, insights, engineerOptions: [...engineerOptions].sort(), dailySummary: dailyMetrics(totalTrend),
     merged: totalTrend.merges,
