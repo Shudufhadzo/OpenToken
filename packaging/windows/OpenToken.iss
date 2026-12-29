@@ -11,6 +11,7 @@ DefaultDirName={localappdata}\Programs\OpenToken
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+InfoBeforeFile=privacy.txt
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -26,6 +27,17 @@ RestartApplications=no
 CloseApplicationsFilter=OpenToken.exe
 UsePreviousAppDir=no
 CreateUninstallRegKey=not IsVerification
+#ifdef OpenTokenSign
+SignTool=OpenTokenSign
+SignedUninstaller=yes
+#endif
+
+[Tasks]
+Name: "updates"; Description: "Check GitHub for new OpenToken releases at startup and every 12 hours"; GroupDescription: "Update notifications:"; Check: not IsVerification
+
+[Registry]
+Root: HKCU; Subkey: "Software\OpenToken"; ValueType: dword; ValueName: "CheckForUpdates"; ValueData: "1"; Tasks: updates; Check: not IsVerification; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\OpenToken"; ValueType: dword; ValueName: "CheckForUpdates"; ValueData: "0"; Tasks: not updates; Check: not IsVerification; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs; Excludes: "*.pdb"

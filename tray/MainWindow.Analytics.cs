@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         DrawDonut(ProjectShareChart, slices.ToArray(), "tokens", "No recorded tokens for this selection.");
         Fill(ProjectRows, projects.Take(projectLimit).Select(project =>
         {
-            var share = snapshot.Totals.Tokens > 0 ? (double)project.Tokens / snapshot.Totals.Tokens : 0;
+            var share = snapshot.Totals.LocalTokens > 0 ? (double)project.Tokens / snapshot.Totals.LocalTokens : 0;
             var price = project.PricedTokens == 0 ? "Cost unavailable" : $"{Currency(project.Cost)} · {(double)project.PricedTokens / project.Tokens:P0} priced";
             var kind = project.Kind == "workspace" ? "Workspace · " : "";
             return Row(project.Label, kind + price, $"{Compact(project.Tokens)} · {share:P0}");

@@ -292,11 +292,14 @@ dialog p:empty { display: none; }
 .mini-line b { color:#7bc8ff; font-weight:650; }
 .opening { grid-template-columns:minmax(0,1.55fr) minmax(275px,1fr); }
 .token-line { background:linear-gradient(145deg,#132b2c,#121e26); }
+#content > .token-line { margin-bottom:15px; }
+.token-source b { color:var(--green); }
 .token-line, .allowance { display:flex; flex-direction:column; gap:9px; justify-content:space-between; padding:18px 20px; }
 .token-line strong, .read-limit strong, .gauge b { font:600 2.7rem/1.1 Outfit,sans-serif; letter-spacing:-.04em; }
 .trace { height:97px; position:relative; margin-top:3px; background:repeating-linear-gradient(to bottom,#afc6cb22 0 1px,transparent 1px 48px); }
 .trace svg { width:100%; height:100%; overflow:visible; }
 .trace i { position:absolute; top:0; height:100%; width:10px; transform:translateX(-50%); }
+.trace i.gap::before { content:""; position:absolute; left:50%; height:100%; border-left:1px dashed #ffcb7899; }
 .trace i:hover { border-left:1px solid var(--green); }
 .ticks small { font-size:.69rem; }
 .allowance { background:linear-gradient(145deg,#15212b,#141b24); }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,16 +9,23 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { chromium } from 'playwright-core';
 import { buildPackages } from './build.mjs';
 import { startPreview } from './dev.mjs';
+import { withTokenUsage } from '../src/account.mjs';
 import { seedFixture } from '../test/fixture.mjs';
 
-execFileSync(process.execPath, ['--test', 'test/core.test.mjs', 'test/analytics.test.mjs', 'test/activity.test.mjs'], { stdio: 'inherit' });
+const tests = (await readdir('test')).filter(name => name.endsWith('.test.mjs')).map(name => join('test', name));
+execFileSync(process.execPath, ['--test', ...tests], { stdio: 'inherit' });
 const packages = await buildPackages({ vsix: true });
 const fixture = await mkdtemp(join(tmpdir(), 'opentoken-e2e-'));
 const dataRoot = join(fixture, 'data');
-const client = new Client({ name: 'opentoken-verification', version: '0.8.0' });
+const client = new Client({ name: 'opentoken-verification', version: '0.9.0' });
 let preview, browser;
 try {
   const service = await seedFixture(dataRoot, +new Date('2026-12-07T12:00:00Z'));
+  const week = await service.dashboard({ days: 7 });
+  const accountWeek = week.account.daily.filter(day => week.dates.includes(day.date));
+  const reported = accountWeek.reduce((sum, day) => sum + day.tokens, 0);
+  assert.notEqual(reported, week.totals.localTokens);
+  const amount = value => value.toLocaleString('en');
   const mcpFixture = join(fixture, 'mcp');
   const transport = new StdioClientTransport({
     command: process.execPath, args: [join(packages.codex, 'server.cjs')], env: {
@@ -64,13 +71,24 @@ try {
   await page.getByRole('heading', { name: 'Token outcomes' }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   assert.equal(await page.locator('.gauge b').textContent(), '62%');
+  assert.equal(await page.locator('.token-line strong').getAttribute('title'), amount(reported));
+  assert.match(await page.locator('.token-source').textContent(), /Codex · All devices/);
+  assert.equal(await page.locator('.trace i').count(), 7);
+  assert.equal(await page.locator('.trace .gap').count(), 0);
   assert.match(await page.locator('.scope').textContent(), /578.3M.*18d/);
   assert.match(await page.locator('.stat').nth(1).textContent(), /Median turn.*first token/);
   assert.match(await page.locator('.signal').last().textContent(), /files.*PR commits/);
   await page.getByRole('button', { name: 'Today' }).click();
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
-  assert.equal(await page.locator('.trace i').count(), 13);
+  assert.equal(await page.locator('.token-line strong').getAttribute('title'), amount(accountWeek.at(-1).tokens));
+  assert.equal(await page.locator('.trace').count(), 0, 'No local hourly series under the account total.');
   assert.equal(await page.locator('.stat strong').first().textContent(), '2');
+  await page.locator('#source').selectOption('Cursor');
+  await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
+  assert.match(await page.locator('.token-source').textContent(), /Local/i);
+  assert.equal(await page.locator('.trace i').count(), 13);
+  await page.locator('#source').selectOption('');
+  await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
   await page.locator('[data-page="usage"]').click();
   assert.equal(await page.locator('.mix .stick').count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Previous day' }).isDisabled(), true);
@@ -83,6 +101,8 @@ try {
   assert.match(await page.locator('.day-note').textContent(), /tasks.*merged.*tokens/);
   await page.screenshot({ path: join(packages.dist, 'opentoken-preview.png'), fullPage: true });
   await page.locator('[data-page="usage"]').click();
+  assert.equal(await page.locator('.token-line strong').getAttribute('title'), amount(reported));
+  assert.ok((await page.locator('.mix .panel-head p').textContent()).includes(amount(week.totals.localTokens) + ' local tokens'));
   assert.equal(await page.locator('.mix .stick').count(), 7);
   assert.equal(await page.locator('.mix .band').count(), 21);
   assert.equal(await page.locator('.cache-rate strong').textContent(), '56%');
@@ -111,6 +131,7 @@ try {
   await page.getByRole('combobox', { name: 'Engineer', exact: true }).selectOption('mira-chen');
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
   assert.equal(await page.locator('.stat strong').first().textContent(), '4');
+  assert.match(await page.locator('.token-source').textContent(), /Local/i);
   await page.locator('#engineer').selectOption('');
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
   await page.locator('#metric').selectOption('cost');
@@ -169,6 +190,7 @@ try {
   await sidebar.route(preview.url + '/editor', route => route.fulfill({ contentType: 'text/html', body: editor }));
   await sidebar.goto(preview.url + '/editor');
   await sidebar.getByRole('heading', { name: 'Tasks by project' }).waitFor();
+  assert.equal(await sidebar.locator('.token-line strong').getAttribute('title'), amount(reported));
   assert.equal(await sidebar.locator('.gauge b').textContent(), '62%');
   assert.equal(await sidebar.evaluate(() => document.documentElement.scrollWidth), 320);
   await sidebar.locator('[data-page="usage"]').click();
@@ -188,9 +210,30 @@ try {
   assert.equal(await sidebar.locator('.stat strong').first().textContent(), '3');
   assert.equal(await sidebar.evaluate(() => document.documentElement.scrollWidth), 320);
   await sidebar.close();
+
+  // The same local rows must never fill a gap or replace an account zero.
+  const local = await service.dashboard({ days: 7, source: 'Cursor' });
+  let daily = [{ date: week.dates[1], tokens: 0 }, { date: week.dates[3], tokens: 7 }];
+  await page.route('**/api/snapshot', route => {
+    const account = { ...week.account, daily };
+    const json = withTokenUsage({ ...local, account }, { account, accountScope: true });
+    return route.fulfill({ json });
+  });
+  await page.goto(preview.url);
+  await page.locator('.token-line').waitFor();
+  assert.equal(await page.locator('.token-line strong').textContent(), '7');
+  assert.equal(await page.locator('.trace .gap').count(), 5);
+  assert.equal(await page.locator('.trace circle').count(), 2);
+  assert.equal(await page.locator('.trace polyline').count(), 0);
+  assert.match(await page.locator('.trace i').nth(1).getAttribute('title'), /0 tokens · Codex/);
+  daily = [];
+  await page.locator('#refresh').click();
+  await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
+  assert.equal(await page.locator('.token-line strong').textContent(), '—');
+  assert.equal(await page.locator('.trace').count(), 0);
   assert.deepEqual(errors, []);
   console.log('Verified browser dashboard, 320px sidebar layout, filtering, review and reporting flows.');
-  assert.ok(existsSync(join(packages.dist, 'open-token-0.8.0.vsix')));
+  assert.ok(existsSync(join(packages.dist, 'open-token-0.9.0.vsix')));
 } finally {
   await browser?.close();
   preview?.server.close();

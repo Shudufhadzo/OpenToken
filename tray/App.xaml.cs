@@ -11,6 +11,8 @@ public sealed partial class App : Application
     private Mutex? instance;
     private EventWaitHandle? activate;
     private RegisteredWaitHandle? activation;
+    private readonly CancellationTokenSource stopUpdates = new();
+    private Version? availableUpdate;
     private bool closing;
 
     public App() => InitializeComponent();
@@ -52,6 +54,18 @@ public sealed partial class App : Application
             window.DispatcherQueue.TryEnqueue(() => OpenDashboard());
         }, null, Timeout.Infinite, false);
         if (!background) OpenDashboard();
+        if (ReleaseUpdates.Enabled())
+        {
+            var updates = new ReleaseUpdates(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenToken"));
+            _ = updates.WatchAsync(PresentUpdate, window.NotifyUpdate, stopUpdates.Token);
+        }
+    }
+
+    internal void PresentUpdate(Version? version)
+    {
+        availableUpdate = version;
+        trayWindow?.SetUpdateBanner(version);
+        dashboardWindow?.SetUpdateBanner(version);
     }
 
     internal MainWindow? OpenDashboard(bool verifying = false)
@@ -61,6 +75,7 @@ public sealed partial class App : Application
         if (dashboardWindow is null)
         {
             var dashboard = new MainWindow(this, collector, compact: false, verifying: verifying);
+            dashboard.SetUpdateBanner(availableUpdate);
             dashboard.Closed += (_, _) => dashboardWindow = null;
             dashboardWindow = dashboard;
         }
@@ -80,6 +95,8 @@ public sealed partial class App : Application
     {
         if (closing) return;
         closing = true;
+        stopUpdates.Cancel();
+        stopUpdates.Dispose();
         activation?.Unregister(null);
         activate?.Dispose();
         instance?.Dispose();

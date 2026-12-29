@@ -21,7 +21,8 @@ try {
   } else if (command === 'summary') {
     const result = await service.dashboard({ days: Number(args[0]) });
     console.log(JSON.stringify({
-      range: result.dates, tokens: result.totals.tokens, pricedTokens: result.totals.pricedTokens,
+      range: result.dates, tokens: result.totals.tokens, tokenUsage: result.tokenUsage,
+      localTokens: result.totals.localTokens, pricedTokens: result.totals.pricedTokens,
       estimatedCost: result.totals.pricedTokens ? result.totals.cost : null, averagePricePerMillion: result.pricedPerMillion,
       completed: result.completed, merged: result.merged, pushes: result.githubPushUnavailable ? null : result.pushCount, sources: result.sourcesStatus,
       account: { live: result.account.live, blocked: result.account.blocked,

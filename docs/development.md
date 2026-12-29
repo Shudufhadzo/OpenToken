@@ -8,6 +8,10 @@ Install Inno Setup 6 and the Windows build tools listed in the README. Run `npm 
 
 The build publishes to a fresh directory, verifies the official Node.js x64 archive against a pinned SHA-256 digest and packages the runtime, collector, app and notices. Verification installs into an isolated directory, compares the files, runs the native interface checks there and tests uninstall. The setup executable and its SHA-256 file are written to `dist/`. Keep the archive and other build output out of source control.
 
+See [Windows signing](signing.md) and the [code signing policy](code-signing-policy.md). To trigger update alerts, publish a stable [GitHub release](https://github.com/Shudufhadzo/OpenToken/releases) marked latest with tag `vX.Y.Z` and an uploaded, nonempty `OpenToken-Setup-X.Y.Z-x64.exe`. Increment the app version and keep the package, Windows and editor versions aligned. A source push, draft, pre-release or checksum alone does not trigger an alert.
+
+By default the Windows app reads release metadata anonymously at launch and every 12 hours, independently of GitHub activity tracking. Setup can disable checks and saves this choice to the current user's `Software\OpenToken\CheckForUpdates` registry value. Windows can suppress notifications. The banner remains available on both surfaces while the release is current. The app remembers the last version submitted to Windows in `%LOCALAPPDATA%\OpenToken\notified-version`. The link targets the project release page. OpenToken never downloads or runs the update automatically.
+
 ## Editor integrations
 
 Run `npm run build` to build the Codex plugin and VS Code extension locally. The Windows app offers the reset and efficiency charts. The editor panels cover everyday usage, task reviews, and GitHub activity.
@@ -24,7 +28,7 @@ Reload Codex and open OpenToken where the client supports plugin panels. The gen
 ### VS Code
 
 ```powershell
-code --install-extension ./dist/open-token-0.8.0.vsix
+code --install-extension ./dist/open-token-0.9.0.vsix
 ```
 
 Select OpenToken in the Activity Bar. To log finished work, run **OpenToken: Record Completed Task** in the Command Palette.
@@ -32,6 +36,10 @@ Select OpenToken in the Activity Bar. To log finished work, run **OpenToken: Rec
 ## Account tracking
 
 OpenToken uses the installed [Codex app server](https://developers.openai.com/codex/app-server/) over standard input and output. It calls `account/rateLimits/read` and `account/usage/read` through your existing sign-in. This makes network requests for account statistics. It does not open a model turn, read credential files, send prompts or consume reset credits. The account reading stays in memory for up to a minute. Custom OpenToken data roots and non-default Codex session paths use local records only.
+
+The default report and the Codex source use account-wide daily buckets, keyed by the date supplied by Codex. A reported day always wins, even when smaller than the local count. Codex supplies no intra-day freshness marker. If today is absent, OpenToken estimates today from deduplicated Codex sessions in the selected time zone, matching the current account when its identifier is available. Imports, future records and other known accounts cannot inflate this estimate. Without an account identifier the estimate requires a single local identity for today.
+
+Historical gaps stay empty, including while the account syncs or is offline. The displayed total sums only available dates. `totals.tokens`, `dailySummary.tokens` and `daily[].tokens` can be null. `tokenUsage` reports scope and coverage and `daily[].tokenSource` identifies each reading. A project, repository, engineer or different source selects a local report. In every report, `localTokens` is the denominator for local input, output, prices, models and task attribution. Never sum it with the account figure. Lifetime and peak values come directly from Codex.
 
 The gauge shows the window with the least capacity left and, if present, the second window. The daily share divides percentage points left by the days remaining when at least one day remains. This is a pacing guide. Only the provider knows the actual allowance. The time bar shows the fraction of the window remaining. Reset times use the device clock. Account activity uses dates reported by Codex. Project totals use the selected local time zone. Session access, retained history, devices and day boundaries can differ.
 

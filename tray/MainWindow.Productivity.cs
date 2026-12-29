@@ -79,12 +79,12 @@ public sealed partial class MainWindow
     private void RenderReviewCoverage(Dashboard report)
     {
         var info = report.Insights;
-        var total = report.Totals.Tokens;
+        var total = report.Totals.LocalTokens;
         var reviewed = report.Bucket.Useful + report.Bucket.Waste;
         ReviewTrack.Children.Clear();
         ReviewTrack.Children.Add(Track(total > 0 ? (double)reviewed / total : 0, UsageAccent));
         ReviewCoverage.Text = total == 0 ? "No recorded tokens for these filters."
-            : $"{(double)reviewed / total:P0} of tokens reviewed · {info.Pending:N0} completed {(info.Pending == 1 ? "task" : "tasks")} awaiting review";
+            : $"{(double)reviewed / total:P0} of local tokens reviewed · {info.Pending:N0} completed {(info.Pending == 1 ? "task" : "tasks")} awaiting review";
         var candidate = report.Tasks.FirstOrDefault(task => task.Id == info.ReviewId);
         NextReview.Visibility = candidate is null ? Visibility.Collapsed : Visibility.Visible;
         if (candidate is null) return;

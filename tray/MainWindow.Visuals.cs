@@ -212,15 +212,18 @@ public sealed partial class MainWindow
     {
         var total = report.Totals;
         var today = report.Daily.Length == 1;
-        var tokens = today ? report.Activity.Hours.Select(h => h.Tokens).ToArray() : report.Daily.Select(d => d.Tokens).ToArray();
+        var scope = report.TokenUsage;
+        var hourly = today && (showCompletions || scope.Scope == "local" || scope.LocalToday && total.Tokens == total.LocalTokens);
+        var tokens = hourly ? report.Activity.Hours.Select(h => (long?)h.Tokens).ToArray() : report.Daily.Select(d => d.Tokens).ToArray();
         var tasks = today ? report.Activity.Hours.Select(h => h.Completed).ToArray() : report.Daily.Select(d => d.Completed).ToArray();
-        var values = showCompletions ? tasks.Select(t => (long)t).ToArray() : tokens;
-        var count = today ? report.Activity.CurrentHour + 1 : values.Length;
-        var peak = Math.Max(1, values.Max());
+        var values = showCompletions ? tasks.Select(t => (long?)t).ToArray() : tokens;
+        var count = hourly ? report.Activity.CurrentHour + 1 : values.Length;
+        var peak = Math.Max(1, values.Max() ?? 0);
         var chart = tokenGraph = new Canvas { Height = small ? 64 : 116, Background = Blank };
         var label = tokenReadout = Type("", 12, Mint, true);
-        var amount = Type(Compact(showCompletions ? report.Completed : total.Tokens), small ? 30 : 40, Paper, true);
-        Hint(amount, showCompletions ? $"{report.Completed:N0} completed tasks" : $"{total.Tokens:N0} local tokens");
+        var amount = Type(Short(showCompletions ? report.Completed : total.Tokens), small ? 30 : 40, Paper, true);
+        Hint(amount, showCompletions ? $"{report.Completed:N0} completed tasks"
+            : total.Tokens is long n ? $"{n:N0} tokens · {scope.Label}" : scope.Label);
         var mode = Across(2);
         foreach (var work in new[] { false, true })
         {
@@ -237,21 +240,37 @@ public sealed partial class MainWindow
         }
         var info = small ? Split(Across(8, amount, Type("tokens", 13, Muted)), label) :
             Split(Stack(0, Type(showCompletions ? "Tasks done" : "Tokens used", 15, Muted, true), amount), Stack(8, mode, label));
+        var body = Stack(small ? 4 : 9, info);
+        if (!showCompletions) body.Children.Add(Type(scope.Label, 12, scope.LocalToday ? OutputAccent : Sky, true));
+        // The account reports daily values only. Do not plot an unrelated
+        // workstation curve under an all-device total.
+        if (today && !hourly)
+        {
+            tokenGraph = null;
+            label.Text = ShortDate(report.Dates[^1]);
+            if (report.Account is { Lifetime: not null } account)
+                body.Children.Add(Cells(2, NumberPair("Account peak day", Short(account.Peak)),
+                    NumberPair("Lifetime", Short(account.Lifetime), Mint)));
+            else if (!report.AccountPending) body.Children.Add(Caption("No account reading for today."));
+            return Tile(body, small ? 13 : 17);
+        }
         var highlight = new Line { Stroke = Mint, StrokeThickness = 1, Y1 = 2, Y2 = chart.Height - 21, Opacity = .65, IsHitTestVisible = false };
         var marker = new Ellipse { Width = 9, Height = 9, Stroke = Paper, StrokeThickness = 2, Fill = Mint, IsHitTestVisible = false };
         highlighted = -1;
         string Key(int index) => today ? $"{index:00}:00" : ShortDate(report.Daily[index].Date!);
         double X(int index) => 12 + (chart.ActualWidth - 24) * index / (values.Length - 1);
-        double Y(int index) => 6 + (chart.Height - 27) * (1 - (double)values[index] / peak);
+        double Y(int index) => 6 + (chart.Height - 27) * (1 - (double)values[index]!.Value / peak);
         void Inspect(int i)
         {
             highlighted = Math.Clamp(i, 0, count - 1);
             var x = X(highlighted);
             highlight.X1 = highlight.X2 = x;
             Canvas.SetLeft(marker, x - 4.5);
-            Canvas.SetTop(marker, Y(highlighted) - 4.5);
-            label.Text = $"{Key(highlighted)}   {Compact(values[highlighted])}" + (showCompletions ? " done" : "");
-            Hint(label, $"{Key(highlighted)} · {tokens[highlighted]:N0} tokens · {tasks[highlighted]} tasks");
+            marker.Visibility = values[highlighted].HasValue ? Visibility.Visible : Visibility.Collapsed;
+            if (values[highlighted].HasValue) Canvas.SetTop(marker, Y(highlighted) - 4.5);
+            label.Text = $"{Key(highlighted)}   {Short(values[highlighted])}" + (showCompletions ? " done" : "");
+            var detail = hourly ? $"{tokens[highlighted]:N0} local tokens" : DayTokens(report.Daily[highlighted]);
+            Hint(label, $"{Key(highlighted)} · {detail} · {tasks[highlighted]} tasks");
         }
         chart.SizeChanged += (_, _) =>
         {
@@ -263,18 +282,30 @@ public sealed partial class MainWindow
                 chart.Children.Add(new Line { X1 = 0, X2 = chart.ActualWidth, Y1 = y, Y2 = y,
                     Stroke = QuietGrid, StrokeDashArray = new DoubleCollection { 3, 4 }, StrokeThickness = 1 });
             }
-            var fill = new Polygon { Fill = Fade(ColorHelper.FromArgb(99, 63, 222, 170), ColorHelper.FromArgb(0, 50, 188, 161)) };
-            var line = new Polyline { Stroke = Mint, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round };
-            fill.Points.Add(new Point(X(0), chart.Height - 21));
-            for (int i = 0; i < count; i++)
+            // Split at missing dates. A reported zero still lies on the baseline.
+            for (int i = 0; i < count;)
             {
-                var point = new Point(X(i), Y(i));
-                fill.Points.Add(point);
-                line.Points.Add(point);
+                if (!values[i].HasValue) { i++; continue; }
+                var start = i;
+                var fill = new Polygon { Fill = Fade(ColorHelper.FromArgb(99, 63, 222, 170), ColorHelper.FromArgb(0, 50, 188, 161)) };
+                var line = new Polyline { Stroke = Mint, StrokeThickness = 2.5, StrokeLineJoin = PenLineJoin.Round };
+                fill.Points.Add(new Point(X(i), chart.Height - 21));
+                while (i < count && values[i].HasValue)
+                {
+                    var point = new Point(X(i), Y(i));
+                    fill.Points.Add(point);
+                    line.Points.Add(point);
+                    i++;
+                }
+                if (i == start + 1)
+                {
+                    Place(chart, new Ellipse { Width = 6, Height = 6, Fill = Mint }, X(start) - 3, Y(start) - 3);
+                    continue;
+                }
+                fill.Points.Add(new Point(X(i - 1), chart.Height - 21));
+                chart.Children.Add(fill);
+                chart.Children.Add(line);
             }
-            fill.Points.Add(new Point(X(count - 1), chart.Height - 21));
-            chart.Children.Add(fill);
-            chart.Children.Add(line);
             var ticks = today ? new[] { 0, 6, 12, 18, 23 } : Enumerable.Range(0, 7)
                 .Select(i => (int)Math.Round((values.Length - 1) * i / 6d)).ToArray();
             foreach (var i in ticks)
@@ -300,7 +331,7 @@ public sealed partial class MainWindow
             Inspect(highlighted + (args.Key == VirtualKey.Left ? -1 : 1));
             args.Handled = true;
         };
-        var body = Stack(small ? 4 : 9, info, focus);
+        body.Children.Add(focus);
         if (showCompletions)
         {
             var active = values.Count(v => v > 0);
@@ -308,7 +339,7 @@ public sealed partial class MainWindow
             body.Children.Add(Split(Type($"{active}{unit} with completions", 12, Muted),
                 Type($"Peak  {Short(values.Max())} / {unit}", 12, Sky, true)));
         }
-        else if (!small)
+        else if (!small && scope.Scope == "local")
         {
             var inputs = Type($"{Compact(total.Input)} input   ·   {Short(total.Output)} output", 12, Muted);
             var cached = Type($"{Percent(total.Cached, total.Input)} cached", 12, Sky, true);

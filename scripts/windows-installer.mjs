@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import assert from 'node:assert/strict';
@@ -48,7 +48,7 @@ async function addNotices(root, payload) {
   }
 }
 
-async function verifySetup(setup, payload, verify) {
+async function verifySetup(setup, payload, verify, signer) {
   // Use a unique directory. Install twice to exercise upgrades without changing
   // the user's real shortcuts, uninstall entry, preferences or running instance.
   const folder = await mkdtemp(join(dirname(setup), 'verify-'));
@@ -72,13 +72,16 @@ async function verifySetup(setup, payload, verify) {
     console.log('Verified fresh install, upgrade and ' + count + ' files.');
     await verify(app, join(folder, 'verified.json'));
   } finally {
-    if (existsSync(uninstaller)) run(uninstaller, args);
+    if (existsSync(uninstaller)) {
+      signer?.verify(uninstaller);
+      run(uninstaller, args);
+    }
   }
   assert(!existsSync(join(app, 'OpenToken.exe')), 'Uninstall failed');
   console.log('Verified uninstall.');
 }
 
-export async function buildInstaller(root, payload, verify) {
+export async function buildInstaller(root, payload, verify, signer) {
   const dist = join(root, 'dist');
   const { version } = await json(join(root, 'package.json'));
   const compiler = process.env.ISCC || [
@@ -92,10 +95,21 @@ export async function buildInstaller(root, payload, verify) {
   for (const name of ['collector.mjs', 'OpenToken.exe', 'OpenToken.pri', 'MainWindow.xbf', 'node.exe']) {
     assert(existsSync(join(payload, name)), 'Missing ' + name);
   }
-  const setup = join(dist, 'OpenToken-Setup-' + version + '-x64.exe');
-  run(compiler, ['/Q', '/O' + dist, '/DVersion=' + version, '/DPayload=' + payload,
+  // Never mistake an unsigned development build for a signed release of the same version.
+  const output = signer ? await mkdtemp(join(dist, 'setup-')) : dist;
+  const compiled = join(output, 'OpenToken-Setup-' + version + '-x64.exe');
+  run(compiler, ['/Q', '/O' + output, '/DVersion=' + version, '/DPayload=' + payload,
+    ...(signer?.compilerArgs ?? []),
     join(root, 'packaging/windows/OpenToken.iss')]);
-  if (verify) await verifySetup(setup, payload, verify);
+  signer?.verify(compiled);
+  if (verify) await verifySetup(compiled, payload, verify, signer);
+  const setup = signer?.testOnly ? join(dist, 'test-signed', 'OpenToken-Local-Test-' + version + '-x64.exe')
+    : signer ? join(dist, 'signed', basename(compiled)) : compiled;
+  if (signer) {
+    await mkdir(dirname(setup), { recursive: true });
+    await rename(compiled, setup);
+    console.log((signer.testOnly ? 'Test signature only, untrusted on Windows: ' : 'Verified publisher signature and timestamp on ') + setup);
+  }
   const digest = sha256(await readFile(setup)) + '  ' + basename(setup) + '\n';
   await writeFile(setup + '.sha256', digest);
   console.log(digest.trim());

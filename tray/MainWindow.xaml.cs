@@ -55,7 +55,7 @@ public sealed partial class MainWindow : Window
             presenter.IsMinimizable = false;
             AppWindow.SetPresenter(presenter);
             AppWindow.IsShownInSwitchers = false;
-            tray = new NotificationIcon(hwnd, verifying, ToggleFromTray);
+            tray = new NotificationIcon(hwnd, verifying, ToggleFromTray, OpenRelease);
             Activated += PopupActivated;
             Closed += (_, _) => app.Close();
         }
@@ -140,6 +140,26 @@ public sealed partial class MainWindow : Window
     {
         if (visible) HidePanel();
         else ShowPanel();
+    }
+
+    internal bool NotifyUpdate(Version version) => !verifying && tray?.NotifyUpdate(version) == true;
+
+    internal void SetUpdateBanner(Version? version)
+    {
+        UpdateBanner.Visibility = version is null ? Visibility.Collapsed : Visibility.Visible;
+        UpdateBanner.Tag = version is null ? null : ReleaseUpdates.ReleasePage(version);
+        UpdateLabel.Text = version is null ? "" : $"OpenToken {version} available";
+        AutomationProperties.SetName(UpdateBanner, $"{UpdateLabel.Text}. View release on GitHub");
+    }
+
+    private void UpdateClicked(object sender, RoutedEventArgs args) => OpenRelease();
+
+    private async void OpenRelease()
+    {
+        if (verifying || closing || UpdateBanner.Tag is not Uri page) return;
+        try { if (await Launcher.LaunchUriAsync(page)) return; }
+        catch (Exception) { /* Windows may have no browser registered. */ }
+        if (!closing) StatusLabel.Text = $"Open {page} in your browser.";
     }
 
     private void BringPopupForward()

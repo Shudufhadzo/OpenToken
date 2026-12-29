@@ -226,7 +226,7 @@ public sealed partial class MainWindow
             report.TaskSizes.Count > 0
                 ? Figure("\uE8F1", "Tokens / task", typical, $"{Short(report.TaskSizes.P90)} at P90", Lilac, "insights",
                     "Median and 90th percentile through completion. Open usage details.")
-                : Figure("\uE8F1", "Output tokens", Short(report.Totals.Output), $"{Short(report.Totals.Input)} input", Lilac, "insights",
+                : Figure("\uE8F1", "Local output", Short(report.Totals.Output), $"{Short(report.Totals.Input)} input", Lilac, "insights",
                     "Output and input across all recorded activity"),
             streak is int run
                 ? Figure("\uE945", "Codex streak", $"{run}d", $"{Short(personal?.Best)}d best", OutputAccent, "codex", "Account-wide streak and daily activity")
@@ -241,14 +241,14 @@ public sealed partial class MainWindow
     private FrameworkElement ProjectPanel(Dashboard report)
     {
         var projects = report.Projects.Where(project => project.Tokens > 0 || project.Completed > 0).ToArray();
-        var body = Stack(12, Heading("Projects", "engineers", Short(projects.Length)));
+        var body = Stack(12, Heading("Local projects", "engineers", Short(projects.Length)));
         projectList = Stack(4);
         body.Children.Add(projectList);
         if (projects.Length == 0) projectList.Children.Add(Type("No local activity", 13, Muted));
         foreach (var (p, i) in projects.Take(4).Select((p, i) => (p, i)))
         {
             var amount = Short(p.Tokens);
-            var share = report.Totals.Tokens == 0 ? 0 : (double)p.Tokens / report.Totals.Tokens;
+            var share = report.Totals.LocalTokens == 0 ? 0 : (double)p.Tokens / report.Totals.LocalTokens;
             var text = Type(p.Label.Split('/').Last(), 13, Paper, true);
             var numbers = Across(15, Type($"{Compact(p.Completed)} done", 12, Muted), Type(amount, 13, Palette[i], true));
             var row = Stack(6, Split(text, numbers), Track(share, Palette[i]));
@@ -366,10 +366,10 @@ public sealed partial class MainWindow
             Hint(Split(Type($"Run time  ·  {Duration(a.RunMs)}", 13, Muted), Type(a.TurnsPerHour is double pace ? $"{pace:0.#} turns/h" : "—", 14, Sky, true)),
                 "Elapsed time for timed turns completed here. Overlapping runs count once."));
         FocusView.Children.Add(Columns(Tile(detail), WorkPanel(report)));
-        var tokens = Stack(15, Type("Token mix", 15, Paper, true),
+        var tokens = Stack(15, Type("Local token mix", 15, Paper, true),
             Share("Cached input", report.Totals.Cached, report.Totals.Input, Sky),
             Share("Reasoning / output", a.Reasoning, a.SampledOutput, Lilac),
-            Share("Subagent tokens", a.ChildTokens, report.Totals.Tokens, OutputAccent));
+            Share("Subagent tokens", a.ChildTokens, report.Totals.LocalTokens, OutputAccent));
         var tools = Stack(15, Type("Execution", 15, Paper, true),
             Cells(2, NumberPair("Failed commands", Short(a.CommandFailures), Coral), NumberPair("Failed calls", Short(a.ToolFailures), Coral),
                 NumberPair("Compactions", Short(a.Compactions)), NumberPair("Timed turns", Short(a.Timed))));
