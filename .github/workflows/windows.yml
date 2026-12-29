@@ -1,0 +1,144 @@
+name: Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Submit the installer to SignPath Foundation for approval
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository == 'Shudufhadzo/OpenToken' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - run: npm ci
+      - run: dotnet restore tray/OpenToken.csproj --runtime win-x64
+      - run: npm test
+      - run: node scripts/tray.mjs --installer
+      - name: Check the unsigned installer and record its checksum
+        id: check
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid package version' }
+          $name = "OpenToken-Setup-$version-x64.exe"
+          $path = "dist/$name"
+          $info = (Get-Item -LiteralPath $path).VersionInfo
+          if ($info.ProductName.Trim() -cne 'OpenToken' -or $info.ProductVersion.Trim() -cne $version) {
+            throw 'Unexpected Windows product name or version'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $path).Status -ne 'NotSigned') {
+            throw 'Expected an unsigned installer'
+          }
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath "$path.sha256" -Raw).Trim() -cne "$hash  $name") {
+            throw 'Installer checksum mismatch'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "Unsigned SHA-256 for $name at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          $hash >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload the unsigned setup for review
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-${{ github.run_attempt }}
+          path: dist/OpenToken-Setup-${{ steps.check.outputs.version }}-x64.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  sign:
+    needs: build
+    if: inputs.sign && github.repository == 'Shudufhadzo/OpenToken' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: signpath-production
+    permissions:
+      actions: read
+      contents: read
+    # A fresh runner receives only the artifact ID and version. It does not
+    # check out or run project code with access to the signing environment.
+    steps:
+      - name: Require the approved signing configuration
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact-id }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ORGANIZATION: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          CONFIGURATION: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          CERT_SHA256: ${{ vars.SIGNPATH_CERT_SHA256 }}
+          TOKEN_CONFIGURED: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          if ($env:ARTIFACT_ID -notmatch '^\d+$' -or $env:VERSION -notmatch '^\d+\.\d+\.\d+$' -or
+              !$env:ORGANIZATION -or !$env:PROJECT -or !$env:POLICY -or !$env:CONFIGURATION -or
+              $env:CERT_SHA256 -notmatch '^[0-9a-f]{64}$' -or $env:TOKEN_CONFIGURED -ne 'true') {
+            throw 'Missing or invalid signing configuration. See docs/signpath-build.md.'
+          }
+      - name: Submit the GitHub artifact and wait for SignPath approval
+        uses: SignPath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1200
+          output-artifact-directory: signed
+      - name: Verify the trusted publisher and timestamp and calculate the signed checksum
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          CERT_SHA256: ${{ vars.SIGNPATH_CERT_SHA256 }}
+        run: |
+          $name = "OpenToken-Setup-$env:VERSION-x64.exe"
+          $path = "signed/$name"
+          $info = (Get-Item -LiteralPath $path).VersionInfo
+          if ($info.ProductName.Trim() -cne 'OpenToken' -or $info.ProductVersion.Trim() -cne $env:VERSION) {
+            throw 'Unexpected signed product name or version'
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $path
+          if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+              !$signature.TimeStamperCertificate -or
+              $signature.SignerCertificate.GetCertHashString('SHA256') -ne $env:CERT_SHA256) {
+            throw 'Expected a valid timestamped signature from the approved SignPath publisher'
+          }
+          $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath "$path.sha256" -Encoding ascii
+          "Signed SHA-256 for $name at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          $hash >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload the verified setup and checksum for final review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed-${{ github.run_attempt }}
+          path: |
+            signed/OpenToken-Setup-${{ needs.build.outputs.version }}-x64.exe
+            signed/OpenToken-Setup-${{ needs.build.outputs.version }}-x64.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -57,7 +57,9 @@ public sealed partial class MainWindow
         RangeLabel.Text = $"{ShortDate(chartDays[0].Date!)} – {ShortDate(chartDays[^1].Date!)}";
         trendDay = -1;
         var summary = snapshot.DailySummary;
-        TrendTokens.Text = Compact(summary.Tokens);
+        TrendSource.Text = $"Tokens · {snapshot.TokenUsage.Label}";
+        TrendTokens.Text = Short(summary.Tokens);
+        ToolTipService.SetToolTip(TrendTokens, summary.Tokens is long count ? $"{count:N0} tokens · {snapshot.TokenUsage.Label}" : snapshot.TokenUsage.Label);
         TrendTokensPerTask.Text = summary.TokensPerTask is double tokens ? Compact(tokens) : "—";
         TrendCostPerTask.Text = ChartCost(summary.CostPerTask);
         TrendCostPerMerge.Text = ChartCost(summary.CostPerMerge);
@@ -88,7 +90,7 @@ public sealed partial class MainWindow
         }
         dayHighlight = DrawDaily(TrendPlot, chartDays, bars, other, format, metric == "cost-per-merge" ? LilacBar : MintBar, LilacBar,
             select: index => { trendDay = index; UpdateDayDetail(); },
-            firstLabel: work ? "tasks" : "per task", secondLabel: work ? "merged" : "per merged PR");
+            firstLabel: work ? "tasks" : metric == "tokens" ? "tokens" : "per task", secondLabel: work ? "merged" : "per merged PR");
         UpdateDayDetail();
     }
 
@@ -109,12 +111,12 @@ public sealed partial class MainWindow
             {
                 "work" => $"{day.Completed:N0} tasks" +
                     (data is not null && HasDelivery(data) && !data.GithubPending && (!data.GithubPartial || data.Merged > 0) ? $" · {day.Merges:N0} merged" : "") +
-                    $" · {Compact(day.Tokens)} tokens · {ChartCost(day.CostPerTask)} per task",
+                    $" · {DayTokens(day)} · {ChartCost(day.CostPerTask)} per task",
                 "compare-costs" => $"{ChartCost(day.CostPerTask)} per task · {ChartCost(day.CostPerMerge)} per merged PR",
                 "cost-per-merge" => $"{ChartCost(day.CostPerMerge)} · {day.PricedMerges:N0}/{day.Merges:N0} merges priced",
                 "cost-per-task" => $"{ChartCost(day.CostPerTask)} · {day.PricedTasks:N0}/{day.Completed:N0} tasks priced",
                 "tokens-per-task" => (day.TokensPerTask is double tokens ? Compact(tokens) : "—") + $" · {day.TasksWithUsage:N0}/{day.Completed:N0} tasks with usage",
-                _ => $"{day.Tokens:N0} tokens · {day.Completed:N0} tasks",
+                _ => $"{DayTokens(day)} · {day.Completed:N0} tasks",
             };
             TrendDetail.Text = $"{ShortDate(day.Date!)} · {value}";
         }
@@ -134,6 +136,9 @@ public sealed partial class MainWindow
         }
         AutomationProperties.SetName(TrendFocus, $"Daily chart. {TrendDetail.Text} Use left and right arrows to inspect days.");
     }
+
+    private static string DayTokens(DailyMetrics day) => day.Tokens is long tokens
+        ? $"{tokens:N0} tokens · {(day.TokenSource == "account" ? "Codex" : "Local")}" : "Tokens unavailable";
 
     private static double? DayValue(DailyMetrics day, string metric) => metric switch
     {
@@ -200,7 +205,7 @@ public sealed partial class MainWindow
                 var day = days[i];
                 Segment(0, day.Input - day.Cached, color);
                 Segment(day.Input - day.Cached, day.Input, comparison);
-                Segment(day.Input, day.Tokens, outputColor);
+                Segment(day.Input, day.LocalTokens, outputColor);
 
                 void Segment(long start, long end, Brush brush)
                 {
@@ -235,7 +240,8 @@ public sealed partial class MainWindow
             var target = new Border { Width = slot, Height = height, Background = new SolidColorBrush(Colors.Transparent) };
             var parts = formatValue(first[i]);
             if (second is not null) parts = $"{parts} {firstLabel} · {formatValue(second[i])} {secondLabel}";
-            var details = outputColor is null ? $"{ShortDate(days[i].Date!)} · {parts}" : UsageDayText(days[i]);
+            var details = outputColor is not null ? UsageDayText(days[i])
+                : $"{ShortDate(days[i].Date!)} · {(firstLabel == "tokens" ? DayTokens(days[i]) : parts)}";
             ToolTipService.SetToolTip(target, details);
             AutomationProperties.SetName(target, details);
             if (select is not null)

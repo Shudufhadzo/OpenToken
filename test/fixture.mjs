@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { taskKey } from '../src/events.mjs';
 import { createService } from '../src/service.mjs';
 import { summarize } from '../src/metrics.mjs';
+import { withTokenUsage } from '../src/account.mjs';
 
 export function insightFixture(now = Date.now()) {
   const day = 86_400_000;
@@ -29,7 +30,8 @@ export function insightFixture(now = Date.now()) {
     }
   }
   const settings = { timezone: 'UTC', repositories: [], localEngineer: 'Fixture' };
-  return { ...summarize({ now, days: 7, events, limits, reviews: {}, pullRequests: [], pushes: [], settings }), settings };
+  const report = summarize({ now, days: 7, events, limits, reviews: {}, pullRequests: [], pushes: [], settings });
+  return { ...withTokenUsage(report, { accountScope: false, now }), settings };
 }
 
 const titles = [
@@ -87,6 +89,8 @@ export async function seedFixture(root, now = Date.now()) {
       windows: [{ minutes: 10080, at, end: at + 136000000, used: 38 }],
       daily: Array.from({ length: 145 }, (_, i) => ({ date: new Date(now - (144 - i) * 86400000).toISOString().slice(0, 10),
         tokens: i % 7 === 3 ? 0 : Math.floor(Math.abs(Math.sin(i * 3.73)) * 8950000) })) };
-    return sample;
+    const { project, repo, engineer, source } = options ?? {};
+    return withTokenUsage(sample, { account: sample.account, now,
+      accountScope: !project && !repo && !engineer && (!source || source === 'Codex') });
   } };
 }

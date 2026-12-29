@@ -8,9 +8,11 @@ internal sealed class NotificationIcon : IDisposable
     private const uint CallbackMessage = 0x8001;
     private const uint Add = 0, Modify = 1, Delete = 2, SetVersion = 4;
     private const uint LeftButtonUp = 0x0202, Select = 0x0400, KeySelect = 0x0401, ContextMenu = 0x007b;
+    private const uint BalloonUserClick = 0x0405;
     private readonly nint hwnd;
     private readonly Guid identity;
     private readonly Action toggle;
+    private readonly Action openRelease;
     private readonly uint explorerRestart;
     private readonly SubclassProc procedure;
     private nint icon;
@@ -18,10 +20,11 @@ internal sealed class NotificationIcon : IDisposable
     private string tip = "OpenToken";
     private long lastSelection;
 
-    public NotificationIcon(nint hwnd, bool verifying, Action toggle)
+    public NotificationIcon(nint hwnd, bool verifying, Action toggle, Action openRelease)
     {
         this.hwnd = hwnd;
         this.toggle = toggle;
+        this.openRelease = openRelease;
         identity = verifying ? Guid.NewGuid() : new Guid("b5967516-1c3d-4788-ba60-64fbe3e0dafc");
         explorerRestart = RegisterWindowMessage("TaskbarCreated");
         icon = LoadImage(0, Path.Combine(AppContext.BaseDirectory, "OpenToken.ico"), 1, 0, 0, 0x10 | 0x40);
@@ -52,6 +55,17 @@ internal sealed class NotificationIcon : IDisposable
         ShellNotifyIcon(Modify, ref data);
     }
 
+    internal bool NotifyUpdate(Version version)
+    {
+        if (!registered) return false;
+        var data = Data();
+        data.Flags |= 0x10; // NIF_INFO
+        data.InfoFlags = 0x01 | 0x80; // NIIF_INFO | NIIF_RESPECT_QUIET_TIME
+        data.InfoTitle = $"OpenToken {version} is available";
+        data.Message = "View the release notes and Windows installer on GitHub.";
+        return ShellNotifyIcon(Modify, ref data);
+    }
+
     private void Register()
     {
         var data = Data();
@@ -79,7 +93,8 @@ internal sealed class NotificationIcon : IDisposable
         else if (msg == CallbackMessage)
         {
             var notification = (uint)((long)lParam & 0xffff);
-            if (notification is LeftButtonUp or Select or KeySelect or ContextMenu)
+            if (notification == BalloonUserClick) openRelease();
+            else if (notification is LeftButtonUp or Select or KeySelect or ContextMenu)
             {
                 var now = Environment.TickCount64;
                 if (now - lastSelection > 150)

@@ -120,7 +120,7 @@ internal sealed class Collector : IDisposable
     private sealed record Reply<T>(int Id, T? Result, string? Error);
 }
 
-internal sealed record TokenTotals(long Tokens, long Input, long Cached, long Output, double Cost, long PricedTokens);
+internal sealed record TokenTotals(long? Tokens, long LocalTokens, long Input, long Cached, long Output, double Cost, long PricedTokens);
 internal sealed record ModelUsage(string Label, long Tokens, double Cost, long PricedTokens);
 internal sealed record TaskBand(string Label, int Count, long Tokens, double TokenShare);
 internal sealed record TaskSizes(int Count, double? Median, double? P90, long? Max, TaskBand[] Bands);
@@ -139,7 +139,7 @@ internal sealed record EngineerMergeCost(string Label, int Merged, int Priced, d
 internal sealed record MergedPullRequest(int Number, string Title, string Repository, string Engineer, string? Url, long Tokens, long PricedTokens, string CostStatus, double? Cost);
 internal sealed record MergeCosts(int Merged, int Priced, double? Average, EngineerMergeCost[] Engineers, MergedPullRequest[] PullRequests);
 internal sealed record ProjectChoice(string Id, string Label, string Repository, string Kind);
-internal sealed record DailyMetrics(string? Date, long Tokens, long Input, long Cached, long Output, int Completed, int TasksWithUsage, int PricedTasks, int Merges, int PricedMerges, int Pushes, double? TokensPerTask, double? CostPerTask, double? CostPerMerge, double? EstimatedCost);
+internal sealed record DailyMetrics(string? Date, long? Tokens, long LocalTokens, string? TokenSource, long Input, long Cached, long Output, int Completed, int TasksWithUsage, int PricedTasks, int Merges, int PricedMerges, int Pushes, double? TokensPerTask, double? CostPerTask, double? CostPerMerge, double? EstimatedCost);
 internal sealed record ResetProject(string Label, long Tokens);
 internal sealed record ResetWindow(long Start, long End, long Scheduled, long LastSeen, double Used, string Status,
     long Tokens, int Completed, ResetProject[] Projects, bool UsedIsCurrent);
@@ -152,6 +152,7 @@ internal sealed record WorkPeriod(string Start, string End, int Completed, int M
 internal sealed record Productivity(int ActiveDays, int Span, WorkPeriod Earlier, WorkPeriod Recent,
     double? MedianMergeHours, int TimedMerges, string? ReviewId, long ReviewTokens, int Pending);
 internal sealed record Allowance(int Minutes, long End, double Used, long At);
+internal sealed record TokenUsage(string Scope, string Label, int RemoteDays, bool LocalToday, int MissingDays);
 internal sealed record AccountDay(string Date, long Tokens);
 internal sealed record AccountReport(Allowance[] Windows, bool Live, bool Blocked, int? Resets, long? Lifetime, long? Peak,
     int? Streak, int? Best, long? Longest, AccountDay[] Daily);
@@ -165,7 +166,7 @@ internal sealed record GitReport(int Open, int Attention, int Opened, int? Files
     int Checked, int Passed, int Detailed, bool Current, bool QueuePartial, OpenPull[] Queue, Contributions? Contributions,
     int QueueChecks, int QueuePassed, int Drafts, int NeedsReview);
 internal sealed record Dashboard(
-    TokenTotals Totals, Outcomes Bucket, TokenDay[] Series, double? PricedPerMillion, int Completed,
+    TokenTotals Totals, TokenUsage TokenUsage, Outcomes Bucket, TokenDay[] Series, double? PricedPerMillion, int Completed,
     int Merged, int PushCount, double? AverageCompletedTokens, TaskRow[] Tasks, DeliveryRow[] Delivery,
     EngineerRow[] Engineers, ProjectUsage[] Projects, MergeCosts MergeCosts, PrLink[] PullRequests, string[] Repositories, string[] SourceOptions, Settings Settings,
     SourceStatus[] SourcesStatus, string[] Dates, DateTimeOffset GeneratedAt,

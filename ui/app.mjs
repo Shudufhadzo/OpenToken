@@ -47,7 +47,7 @@ if (typeof acquireVsCodeApi === 'function') {
 } else if (__MCP__ && window.parent !== window) {
   // esbuild eliminates this dependency entirely in the VS Code webview.
   const { App } = require('@modelcontextprotocol/ext-apps');
-  app = new App({ name: 'OpenToken', version: '0.8.0' });
+  app = new App({ name: 'OpenToken', version: '0.9.0' });
   connected = app.connect();
 }
 
@@ -114,38 +114,62 @@ function capacity() {
     </section>`;
 }
 
-function usageSummary() {
-  const { totals, daily, activity } = data;
-  const today = daily.length === 1;
-  const samples = today ? activity.hours : daily;
-  const rows = today ? samples.slice(0, activity.currentHour + 1) : samples;
-  const peak = Math.max(...rows.map(row => row.tokens), 1);
-  const points = rows.map((row, i) => `${i * 600 / (samples.length - 1)},${104 - row.tokens / peak * 98}`);
-  const end = (rows.length - 1) * 600 / (samples.length - 1);
-  const labels = today ? ['00h', '06h', '12h', '18h', '23h'] : Array.from({ length: 7 }, (_, i) => {
+function tokenTrace() {
+  const { totals, daily, activity, tokenUsage } = data;
+  if (totals.tokens == null) return empty(data.accountPending ? 'Checking Codex…' : 'No Codex total reported for this period.');
+  const hourly = daily.length === 1;
+  // Account buckets are daily. Even today's fallback excludes some local events.
+  if (hourly && tokenUsage.scope === 'account') return empty(tokenUsage.localToday
+    ? 'Today’s estimate will update when Codex reports usage.' : 'Codex reports a daily total across devices.');
+  const samples = hourly ? activity.hours : daily;
+  const rows = hourly ? samples.slice(0, activity.currentHour + 1) : samples;
+  const peak = Math.max(...rows.map(row => row.tokens ?? 0), 1);
+  const position = i => i / (samples.length - 1);
+  // Break the line at unreported dates. A reported zero still touches the baseline.
+  const segments = [];
+  const targets = rows.map((row, i) => {
+    const when = hourly ? row.hour + ':00' : date(row.date);
+    const source = row.tokenSource === 'account' ? 'Codex' : 'Local';
+    const value = row.tokens == null ? 'Unavailable' : `${regular.format(row.tokens)} tokens · ${source}`;
+    if (row.tokens != null) {
+      if (rows[i - 1]?.tokens == null) segments.push([]);
+      segments.at(-1).push({ x: position(i) * 600, y: 104 - row.tokens / peak * 98 });
+    }
+    return `<i class="${row.tokens == null ? 'gap' : ''}" style="left:${position(i) * 100}%" title="${when} · ${value}"></i>`;
+  }).join('');
+  const paths = segments.map(segment => {
+    const first = segment[0];
+    if (segment.length === 1) return `<circle cx="${first.x}" cy="${first.y}" r="3" fill="var(--green)"/>`;
+    const points = segment.map(p => p.x + ',' + p.y).join(' ');
+    return `<polygon points="${first.x},105 ${points} ${segment.at(-1).x},105" fill="url(#wave)"/>
+      <polyline points="${points}" fill="none" stroke="var(--green)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>`;
+  }).join('');
+  const labels = hourly ? ['00h', '06h', '12h', '18h', '23h'] : Array.from({ length: 7 }, (_, i) => {
     const d = rows[Math.round(i * (rows.length - 1) / 6)].date;
-    return days === 7 ? d.slice(-2) : date(d);
+    return rows.length === 7 ? d.slice(-2) : date(d);
   });
-  return `<div class="overview-grid opening">
-    <section class="panel token-line"><div class="mini-line"><h2>Tokens used</h2><small>${today ? 'Today' : date(rows[0].date) + ' – ' + date(rows.at(-1).date)}</small></div>
-      <strong title="${regular.format(totals.tokens)}">${n(totals.tokens)}</strong>
-      <div class="trace"><svg aria-hidden="true" viewBox="0 0 600 106" preserveAspectRatio="none">
+  return `<div class="trace"><svg aria-hidden="true" viewBox="0 0 600 106" preserveAspectRatio="none">
         <defs><linearGradient id="wave" x2="0" y2="1"><stop stop-color="#52e9ba" stop-opacity=".42"/><stop offset="1" stop-color="#52e9ba" stop-opacity="0"/></linearGradient></defs>
-        <polygon points="0,105 ${points.join(' ')} ${end},105" fill="url(#wave)"/>
-        <polyline points="${points.join(' ')}" fill="none" stroke="#52e9ba" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
-        </svg>${rows.map((row, i) => `<i style="left:${i * 100 / (samples.length - 1)}%" title="${today ? row.hour + ':00' : date(row.date)} · ${n(row.tokens)} tokens · ${row.completed} tasks"></i>`).join('')}</div>
-      <div class="mini-line ticks">${labels.map(text => '<small>' + text + '</small>').join('')}</div>
-      <div class="mini-line"><span>${n(totals.output)} output</span><b>${totals.input ? pct(totals.cached / totals.input) : dash} cached</b></div>
-    </section>${capacity()}</div>`;
+        ${paths}</svg>${targets}</div>
+      <div class="mini-line ticks">${labels.map(text => '<small>' + text + '</small>').join('')}</div>`;
+}
+
+function usageSummary() {
+  const { totals, daily, tokenUsage } = data;
+  const period = daily.length === 1 ? 'Today' : date(daily[0].date) + ' – ' + date(daily.at(-1).date);
+  return `<section class="panel token-line"><div class="mini-line"><h2>Tokens used</h2><small>${period}</small></div>
+    <strong title="${totals.tokens == null ? 'Unavailable' : regular.format(totals.tokens)}">${n(totals.tokens)}</strong>
+    <div class="mini-line token-source"><b>${safe(tokenUsage.label)}</b></div>
+    ${tokenTrace()}</section>`;
 }
 
 function stats() {
   const { activity: a, taskSizes, completed, insights, github: g } = data;
   const items = [
     ['Tasks done', n(completed), a.turnsPerHour ? `${+a.turnsPerHour.toFixed(1)} turns / run hour` : `${insights.activeDays} active days`],
-    a.medianMs == null ? ['Output', n(data.totals.output), n(data.totals.input) + ' input']
+    a.medianMs == null ? ['Local output', n(data.totals.output), n(data.totals.input) + ' input']
       : ['Median turn', duration(a.medianMs), a.firstMs == null ? 'Timed Codex turns' : duration(a.firstMs) + ' first token'],
-    ['Tokens / task', n(taskSizes.median), n(taskSizes.p90) + ' at P90'],
+    ['Tokens / task', n(taskSizes.median), 'Local · ' + n(taskSizes.p90) + ' at P90'],
     linked() && (!source || source === 'GitHub') ? [g.current ? 'Open PRs' : 'Merged PRs', data.githubPending || data.githubPartial && !g.current ? dash : n(g.current ? g.open : data.merged),
       data.githubPending ? 'Syncing' : (g.current ? n(data.merged) + ' merged · ' : '') + pushes(data.pushCount) + (data.githubPushPartial ? '+ pushes' : ' pushes')]
       : ['File edits', n(a.fileEdits), n(a.interrupted) + ' interrupted'],
@@ -157,7 +181,7 @@ function stats() {
 function signals() {
   const { activity: a, github: g } = data;
   const bar = (title, success, total) => total ? `<div class="mini-line"><span>${title}</span><b>${n(success)} / ${n(total)} · ${pct(success / total)}</b></div>${meter(success / total)}` : '';
-  const codex = `<section class="panel signal"><h2>Codex activity</h2>
+  const codex = `<section class="panel signal"><h2>Local Codex activity</h2>
     <div class="mini-line"><span>${n(a.fileEdits)} file edits</span><span>${n(a.interrupted)} interrupted</span><span>${duration(a.runMs)} run</span></div>
     ${bar('Finished', a.finished, a.finished + a.interrupted)}${bar('Commands passed', a.commands - a.commandFailures, a.commands)}
     ${bar('Tool calls passed', a.tools - a.toolFailures, a.tools)}${bar('Reasoning / output', a.reasoning, a.sampledOutput)}</section>`;
@@ -181,7 +205,7 @@ function activity() {
     groups.push({
       label: stride === 1 ? dayName.format(new Date(start)) : date(start),
       title: stride === 1 ? date(start) : `${date(start)} – ${date(last)}`,
-      completed: sum('completed'), merges: sum('merges'), tokens: sum('tokens'),
+      completed: sum('completed'), merges: sum('merges'), tokens: sum('localTokens'),
       cost: sum('pricedTasks') ? sum('taskCost') / sum('pricedTasks') : null,
     });
   }
@@ -192,7 +216,7 @@ function activity() {
   const limit = metric === 'work' ? Math.max(4, Math.ceil(peak / 4) * 4) : Math.ceil(peak * 100) / 100 || 1;
   const band = (amount, kind) => `<i class="${kind}" style="height:${100 * (amount ?? 0) / limit}%"></i>`;
   const columns = groups.map(row => {
-    const detail = `${row.title} · ${row.completed} tasks${showMerges ? ' · ' + row.merges + ' merged' : ''} · ${n(row.tokens)} tokens · ${money(row.cost)} per task`;
+    const detail = `${row.title} · ${row.completed} tasks${showMerges ? ' · ' + row.merges + ' merged' : ''} · ${n(row.tokens)} local tokens · ${money(row.cost)} per task`;
     return `<button type="button" class="column" data-day aria-label="${safe(detail)}">${band(value(row), 'done')}${showMerges ? band(row.merges, 'merged') : ''}</button>`;
   }).join('');
   const most = groups.reduce((best, row) => row.completed > best.completed ? row : best);
@@ -204,13 +228,13 @@ function activity() {
 
 function activityPanel() {
   return `<section class="panel hero"><div class="panel-head"><div><h2>${days === 1 ? 'Today' : days === 7 ? 'Daily activity' : 'Activity'}</h2><p>${days === 1 ? date(data.dates[0]) : days === 7 ? date(data.dates[0]) + ' – ' + date(data.dates.at(-1)) : 'Every ' + (days === 30 ? 5 : 10) + ' days'}</p></div>
-    <select id="metric" aria-label="Chart metric">${option('work', 'Completed work', metric)}${option('cost', 'Cost per task', metric)}${option('tokens', 'Token activity', metric)}</select></div>
+    <select id="metric" aria-label="Chart metric">${option('work', 'Completed work', metric)}${option('cost', 'Cost per task', metric)}${option('tokens', 'Local token reviews', metric)}</select></div>
     <div id="activity">${metric === 'tokens' ? chart() : activity()}</div></section>`;
 }
 
 function distribution() {
   const key = data.completed ? 'completed' : 'tokens';
-  const total = data.completed || data.totals.tokens;
+  const total = data.completed || data.totals.localTokens;
   const entries = data.projects.filter(row => row[key]).sort((a, b) => b[key] - a[key]);
   const slices = entries.slice(0, 4);
   if (entries.length > 4) slices.push({ label: 'Other projects', [key]: entries.slice(4).reduce((sum, p) => sum + p[key], 0) });
@@ -224,7 +248,7 @@ function distribution() {
   const list = slices.map((row, i) => `<div class="slice"><i class="dot" style="background:${colors[i]}"></i>
     ${row.id ? `<button class="text-button" data-project="${safe(row.id)}" title="${safe(row.label)}">${safe(row.label)}</button>` : '<span>Other projects</span>'}
     <strong>${n(row[key])} · ${pct(row[key] / total)}</strong></div>`).join('');
-  return `<section class="panel distribution"><h2>${data.completed ? 'Tasks' : 'Tokens'} by project</h2>
+  return `<section class="panel distribution"><h2>${data.completed ? 'Tasks' : 'Local tokens'} by project</h2>
     ${total ? `<div class="ring" style="background:conic-gradient(${stops})"><span><b>${n(total)}</b><small>${data.completed ? 'tasks' : 'tokens'}</small></span></div>${list}` : empty('No recorded work in this selection.')}</section>`;
 }
 
@@ -271,7 +295,7 @@ function chart() {
 }
 function tokenMix() {
   const { totals, daily } = data;
-  const peak = Math.max(...daily.map(row => row.tokens));
+  const peak = Math.max(...daily.map(row => row.localTokens));
   const unit = 10 ** Math.max(0, Math.floor(Math.log10(peak / 4)));
   const tick = Math.ceil(peak / 4 / unit) * unit;
   const parts = row => [
@@ -280,7 +304,7 @@ function tokenMix() {
     ['output', 'Output', row.output],
   ];
   const cacheRate = row => row.input ? pct(row.cached / row.input) : dash;
-  const describe = row => `${date(row.date)} · ${regular.format(row.tokens)} tokens · ${parts(row).map(([, label, value]) => regular.format(value) + ' ' + label.toLowerCase()).join(' · ')}`;
+  const describe = row => `${date(row.date)} · ${regular.format(row.localTokens)} tokens · ${parts(row).map(([, label, value]) => regular.format(value) + ' ' + label.toLowerCase()).join(' · ')}`;
   const bars = daily.map((row, i) => {
     const selected = i === daily.length - 1;
     return `<button type="button" class="stick" data-day tabindex="${selected ? 0 : -1}" aria-pressed="${selected}" aria-label="${safe(describe(row))}">
@@ -290,7 +314,7 @@ function tokenMix() {
   const stride = daily.length === 7 ? 1 : 5;
   const labels = daily.map((row, i) => `<span>${stride === 1 ? dayName.format(new Date(row.date)) : i % stride ? '' : date(row.date)}</span>`).join('');
   return `<section class="panel hero mix">
-    <div class="panel-head"><div><h2>Daily token mix</h2><p>${regular.format(totals.tokens)} tokens · ${safe(data.timezone)}</p></div>
+    <div class="panel-head"><div><h2>Daily token mix</h2><p>${regular.format(totals.localTokens)} local tokens · ${safe(data.timezone)}</p></div>
       <div class="cache-rate"><strong>${cacheRate(totals)}</strong> of input cached</div></div>
     <div class="plot-wrap"><div class="axis" aria-hidden="true">${[4,3,2,1,0].map(i => `<span>${n(i * tick)}</span>`).join('')}</div>
       <div class="mix-scroll" role="group" aria-label="Daily usage. Use the left and right arrows to inspect dates.">
@@ -314,7 +338,7 @@ function taskSizes() {
   const { count, median, p90, max, bands } = data.taskSizes;
   const peak = Math.max(...bands.map(band => band.count));
   return `<section class="panel sizes"><div class="panel-head"><div><h2>Tokens per task</h2>
-    <p>${count} of ${data.completed} completed tasks with recorded usage</p></div></div>
+    <p>${count} of ${data.completed} completed tasks with local usage</p></div></div>
     ${count ? `<div class="size-summary">${[['Median', median], ['90th percentile', p90], ['Largest', max]].map(([label, value]) =>
       `<span title="${regular.format(value)} tokens"><small>${label}</small><strong>${n(value)}</strong></span>`).join('')}</div>
     <div class="histogram"><small>Tokens</small><small>Tasks</small><small>Token share</small>
@@ -326,7 +350,7 @@ function taskSizes() {
 
 function modelUsage() {
   const rows = data.models.map(row => {
-    const share = row.tokens / data.totals.tokens;
+    const share = row.tokens / data.totals.localTokens;
     const coverage = !row.pricedTokens ? 'No pricing' : row.pricedTokens === row.tokens ? 'Fully priced'
       : `Partial · ${regular.format(row.pricedTokens)} tokens priced`;
     return `<div class="model-row">
@@ -335,20 +359,23 @@ function modelUsage() {
       <div><small>${regular.format(row.tokens)} tokens</small><small>${row.pricedTokens ? money(row.cost) + ' · ' : ''}${coverage}</small></div>
     </div>`;
   }).join('');
-  return `<section class="panel models"><div class="panel-head"><div><h2>Usage by model</h2><p>${(100 * data.totals.pricedTokens / data.totals.tokens).toFixed(1)}% of tokens priced · Estimated costs cover priced usage only</p></div></div>
+  return `<section class="panel models"><div class="panel-head"><div><h2>Local usage by model</h2><p>${(100 * data.totals.pricedTokens / data.totals.localTokens).toFixed(1)}% of tokens priced · Estimated costs cover priced usage only</p></div></div>
     ${rows}</section>`;
 }
 
 function usage() {
-  if (!data.totals.tokens) return `<section class="panel">${empty('No token usage for this selection. Try another period or source.')}</section>`;
-  return `${tokenMix()}<div class="overview-grid lower">${taskSizes()}${modelUsage()}</div>`;
+  const details = data.totals.localTokens
+    ? `${tokenMix()}<div class="overview-grid lower">${taskSizes()}${modelUsage()}</div>`
+    : `<section class="panel">${empty(data.tokenUsage.scope === 'account'
+      ? 'No local task or model details for this period.' : 'No token usage for this selection. Try another period or source.')}</section>`;
+  return usageSummary() + details;
 }
 
 function outcomes() {
   const { bucket, totals } = data;
-  const ratio = (key) => totals.tokens ? bucket[key] / totals.tokens : 0;
-  return `<section class="panel"><div class="panel-head"><div><h2>Token outcomes</h2><p>Based on task reviews</p></div></div>
-    <div class="outcome-body"><div class="ring" style="--useful:${ratio('useful') * 100}%;--assessed:${(ratio('useful') + ratio('waste')) * 100}%"><span><b>${totals.tokens ? pct(1 - ratio('unreviewed')) : dash}</b><small>reviewed</small></span></div>
+  const ratio = (key) => totals.localTokens ? bucket[key] / totals.localTokens : 0;
+  return `<section class="panel"><div class="panel-head"><div><h2>Token outcomes</h2><p>Based on local task reviews</p></div></div>
+    <div class="outcome-body"><div class="ring" style="--useful:${ratio('useful') * 100}%;--assessed:${(ratio('useful') + ratio('waste')) * 100}%"><span><b>${totals.localTokens ? pct(1 - ratio('unreviewed')) : dash}</b><small>reviewed</small></span></div>
     <div class="outcome-list">${Object.entries(categories).map(([key, label]) => `<div><span class="outcome-label">${dot(key)}${label}</span><strong>${n(bucket[key])}</strong></div>`).join('')}</div></div>
     <small class="panel-note">${data.insights.reviewId ? `<button class="text-button review-next" data-task="${safe(data.insights.reviewId)}">Review largest unreviewed task · ${n(data.insights.reviewTokens)} tokens →</button>` : 'No completed tasks with usage awaiting review.'}</small></section>`;
 }
@@ -366,7 +393,7 @@ function taskRows(list) {
 }
 function recent(all) {
   const rows = data.tasks.slice(0, all ? taskLimit : 6);
-  return `<section class="panel"><div class="panel-head"><div><h2>${all ? 'Editor tasks' : 'Recent tasks'}</h2><p>Open a task to inspect usage and review its outcome.</p></div>
+  return `<section class="panel"><div class="panel-head"><div><h2>${all ? 'Editor tasks' : 'Recent tasks'}</h2><p>Open a task to inspect local usage and review its outcome.</p></div>
     ${all ? '' : '<button type="button" class="text-button" data-page="tasks">View all ↗</button>'}</div>${taskRows(rows)}
     ${all && taskLimit < data.tasks.length ? '<button class="text-button" data-more>Show more tasks</button>' : ''}</section>`;
 }
@@ -379,7 +406,7 @@ function delivery() {
       <td>${safe(item.engineer || 'Unassigned')}</td><td>${date(item.at)}</td><td class="table-num">${n(item.linkedUsage?.tokens)}</td></tr>`).join('')) : empty('No GitHub activity for this selection. Check your GitHub account in Sources.')}</section>`;
 }
 function engineers() {
-  return `<section class="panel"><div class="panel-head"><div><h2>Output by engineer</h2><p>Completed tasks, merges and pushes are counted independently.</p></div></div>
+  return `<section class="panel"><div class="panel-head"><div><h2>Output by engineer</h2><p>Token and cost estimates use local records.</p></div></div>
     ${data.engineers.length ? table('Engineer output', [['Engineer'], ['Editor tasks', true], ['Merged PRs', true], ['Pushes', true], ['Tokens', true], ['Est. cost', true]], data.engineers.map((item) =>
       `<tr><th scope="row">${safe(item.label)}</th><td class="table-num">${n(item.completed)}</td><td class="table-num">${n(item.merged)}</td><td class="table-num">${pushes(item.pushes)}</td><td class="table-num">${n(item.tokens)}</td><td class="table-num">${money(item.pricedTokens ? item.cost : null)}</td></tr>`).join('')) : empty('No engineer activity for this selection.')}</section>`;
 }
@@ -402,7 +429,7 @@ function sources() {
       <button type="submit" class="primary">Save settings</button><p id="settings-status" role="status"></p>
     </form><ul class="source-list">${sourcesStatus.map(({ label, detail }) => `<li><strong>${safe(label)}</strong><small>${safe(detail)}</small></li>`).join('')}</ul>
     </section>
-    ${byUsage('Usage by source', 'Source', group)}${byUsage('Usage by model', 'Model', models)}
+    ${byUsage('Local usage by source', 'Source', group)}${byUsage('Local usage by model', 'Model', models)}
   </div>`;
 }
 
@@ -431,7 +458,7 @@ function render() {
   choices('#engineer', 'All engineers', data.engineerOptions.map(named), engineer);
   choices('#source', 'All sources', data.sourceOptions.map(named), source);
   const views = {
-    overview: () => `${usageSummary()}${stats()}<div class="overview-grid">${activityPanel()}${distribution()}</div>${signals()}<div class="overview-grid lower">${days === 1 ? "" : changes()}${outcomes()}</div>${recent(false)}`,
+    overview: () => `<div class="overview-grid opening">${usageSummary()}${capacity()}</div>${stats()}<div class="overview-grid">${activityPanel()}${distribution()}</div>${signals()}<div class="overview-grid lower">${days === 1 ? "" : changes()}${outcomes()}</div>${recent(false)}`,
     usage,
     tasks: () => `<div class="stack">${recent(true)}${delivery()}</div>`,
     engineers: () => `<div class="overview-grid">${activityPanel()}${distribution()}</div>${engineers()}`,

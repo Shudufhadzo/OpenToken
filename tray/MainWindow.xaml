@@ -51,7 +51,7 @@
         </Grid>
         <Grid Grid.Column="1" x:Name="Page" Padding="16,12,12,12">
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <Grid x:Name="Toolbar" Margin="0,0,4,12" ColumnSpacing="6">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -79,13 +79,22 @@
                 </Button>
             </StackPanel>
           </Grid>
-          <Grid x:Name="Filters" Grid.Row="1" ColumnSpacing="7" RowSpacing="6" Margin="0,0,4,12" Visibility="Collapsed">
+          <Button x:Name="UpdateBanner" Grid.Row="1" Visibility="Collapsed" Margin="0,0,4,10" CornerRadius="8"
+                  Background="#16332D" Foreground="#63E8B9" HorizontalAlignment="Stretch"
+                  Click="UpdateClicked" ToolTipService.ToolTip="View release notes and the Windows installer on GitHub">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                  <FontIcon Glyph="&#xE896;" FontSize="14"/>
+                  <TextBlock x:Name="UpdateLabel" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                  <TextBlock Text="View release ↗"/>
+              </StackPanel>
+          </Button>
+          <Grid x:Name="Filters" Grid.Row="2" ColumnSpacing="7" RowSpacing="6" Margin="0,0,4,12" Visibility="Collapsed">
               <ComboBox x:Name="ProjectBox" HorizontalAlignment="Stretch" AutomationProperties.Name="Project" SelectionChanged="FilterChanged"/>
               <ComboBox x:Name="SourceBox" HorizontalAlignment="Stretch" AutomationProperties.Name="Source" SelectionChanged="FilterChanged"/>
               <ComboBox x:Name="PersonBox" HorizontalAlignment="Stretch" AutomationProperties.Name="Engineer" SelectionChanged="FilterChanged"/>
               <Button Content="Clear filters" HorizontalAlignment="Stretch" Click="ClearFilters"/>
           </Grid>
-        <ScrollViewer Grid.Row="2" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" ZoomMode="Disabled">
+        <ScrollViewer Grid.Row="3" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" ZoomMode="Disabled">
           <StackPanel Margin="0,2,4,4" Spacing="12">
             <StackPanel x:Name="Home" Spacing="14"/>
             <StackPanel x:Name="FocusView" Visibility="Collapsed" Spacing="14"/>
@@ -115,11 +124,11 @@
                         <Canvas x:Name="TrendPlot" Height="142" HorizontalAlignment="Stretch" SizeChanged="TrendResized"/>
                     </ContentControl>
                     <StackPanel x:Name="TrendLegend" Orientation="Horizontal" Spacing="14" Visibility="Collapsed"/>
-                    <TextBlock x:Name="TrendDetail" Text="Reading local usage…" MinHeight="16" FontSize="12" TextWrapping="Wrap" Foreground="#CEDBE6" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="TrendDetail" Text="Reading usage…" MinHeight="16" FontSize="12" TextWrapping="Wrap" Foreground="#CEDBE6" AutomationProperties.LiveSetting="Polite"/>
                     <Grid x:Name="TrendSummary" ColumnSpacing="12" RowSpacing="7">
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
-                        <StackPanel><TextBlock Text="Total tokens" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendTokens" FontSize="19" FontWeight="SemiBold"/></StackPanel>
+                        <StackPanel><TextBlock x:Name="TrendSource" Text="Total tokens" Style="{StaticResource Caption}" TextWrapping="Wrap"/><TextBlock x:Name="TrendTokens" FontSize="19" FontWeight="SemiBold"/></StackPanel>
                         <StackPanel Grid.Column="1"><TextBlock Text="Tokens per task" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendTokensPerTask" FontSize="19" FontWeight="SemiBold"/></StackPanel>
                         <StackPanel Grid.Row="1"><TextBlock Text="Cost per task" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendCostPerTask" FontSize="19" FontWeight="SemiBold"/></StackPanel>
                         <StackPanel Grid.Row="1" Grid.Column="1"><TextBlock Text="Cost per merged PR" Style="{StaticResource Caption}"/><TextBlock x:Name="TrendCostPerMerge" FontSize="19" FontWeight="SemiBold"/></StackPanel>
@@ -149,13 +158,13 @@
                     <Grid x:Name="Breakdowns" ColumnSpacing="12" RowSpacing="12">
                       <Border Style="{StaticResource Card}">
                         <StackPanel Spacing="9">
-                            <TextBlock Text="Token outcomes" FontSize="16" FontWeight="SemiBold"/>
+                            <TextBlock Text="Local token outcomes" FontSize="16" FontWeight="SemiBold"/>
                             <Grid x:Name="OutcomeChart"/>
                         </StackPanel>
                       </Border>
                       <Border Style="{StaticResource Card}">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="Usage and cost" FontSize="16" FontWeight="SemiBold"/>
+                            <TextBlock Text="Local usage and cost" FontSize="16" FontWeight="SemiBold"/>
                             <StackPanel x:Name="CostBreakdown" Spacing="4"/>
                         </StackPanel>
                       </Border>
@@ -209,7 +218,7 @@
                   <Grid x:Name="EngineeringCards" ColumnSpacing="14" RowSpacing="10">
                     <Border x:Name="ProjectsCard" VerticalAlignment="Top" Style="{StaticResource Card}">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="Tokens by project" FontSize="16" FontWeight="SemiBold"/>
+                            <TextBlock Text="Local tokens by project" FontSize="16" FontWeight="SemiBold"/>
                             <Grid x:Name="ProjectShareChart"/>
                             <StackPanel x:Name="ProjectRows" Spacing="9"/>
                             <Button x:Name="MoreProjects" Content="Show more projects" Click="ShowMoreProjects" Visibility="Collapsed"/>
@@ -256,8 +265,9 @@
                     </SelectorBar>
                     <Border x:Name="UsageCard" Visibility="Collapsed" RequestedTheme="Dark" CornerRadius="16" Padding="15">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="Daily token mix" FontSize="16" FontWeight="SemiBold" Foreground="#52E9BA"/>
+                            <TextBlock x:Name="UsageSource" Text="Tokens used" FontSize="16" FontWeight="SemiBold" Foreground="#52E9BA"/>
                             <TextBlock x:Name="UsageSummary" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="UsageMix" FontSize="13" TextWrapping="Wrap" Foreground="#BECED9"/>
                             <ContentControl x:Name="UsageFocus" HorizontalContentAlignment="Stretch" IsTabStop="True" KeyDown="ReadUsageDay">
                                 <Canvas x:Name="UsagePlot" Height="142" SizeChanged="UsageResized"/>
                             </ContentControl>
@@ -300,10 +310,10 @@
             </Grid>
             </StackPanel>
         </ScrollViewer>
-        <Grid Grid.Row="3" ColumnSpacing="8" Margin="0,6,0,0">
+        <Grid Grid.Row="4" ColumnSpacing="8" Margin="0,6,0,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <ProgressRing x:Name="Loading" IsActive="False" Width="15" Height="15" Visibility="Collapsed"/>
-            <TextBlock x:Name="StatusLabel" Grid.Column="1" Text="Reading local usage…" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock x:Name="StatusLabel" Grid.Column="1" Text="Reading usage…" Style="{StaticResource Caption}" AutomationProperties.LiveSetting="Polite"/>
         </Grid>
         </Grid>
     </Grid>

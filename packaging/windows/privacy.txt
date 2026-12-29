@@ -1,0 +1,12 @@
+OpenToken and your data
+
+OpenToken reads Codex sessions on this PC to show local work. It keeps settings, reviews, imported events and a local activity index in your Windows profile. Uninstalling leaves those records in place.
+
+For account totals and limits, OpenToken asks the installed Codex CLI to use your existing sign-in. For GitHub activity, it uses GitHub CLI only for accounts or repositories you configure. OpenToken does not upload your session logs, reviews or imports to a tracking service.
+
+By default, OpenToken checks the public GitHub release feed when it starts and every 12 hours while running. GitHub receives normal connection information, including your IP address. The check sends no account token, workspace details or usage data. Clear the update checkbox on the following page to disable these checks. Updates are never installed automatically.
+
+OpenToken installs for your Windows user. You can enable startup with Windows in Sources. Exit OpenToken before removing it through Windows Settings.
+
+Full policy and service providers
+https://github.com/Shudufhadzo/OpenToken/blob/main/docs/privacy.md

@@ -8,7 +8,7 @@ import { createService, dispatch } from './service.mjs';
 
 const uri = 'ui://open-token/dashboard.html';
 const service = createService();
-const server = new McpServer({ name: 'open-token', version: '0.8.0' });
+const server = new McpServer({ name: 'open-token', version: '0.9.0' });
 
 registerAppResource(server, 'OpenToken dashboard', uri, {}, async () => ({
   contents: [{

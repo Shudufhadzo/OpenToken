@@ -70,10 +70,11 @@ public sealed partial class MainWindow
             Require(position.X >= work.X && position.Y >= work.Y && position.X + size.Width <= work.X + work.Width
                 && position.Y + size.Height <= work.Y + work.Height, "The popup extends outside the taskbar monitor's work area.");
 
-            Require(TrendTokens.Text == Compact(live.Totals.Tokens), "The native metric label does not match the collector.");
-            Require(live.Daily.Length == 1 && live.Activity.Hours.Sum(h => h.Tokens) == live.Totals.Tokens
-                && live.Activity.Hours.Sum(h => h.Completed) == live.Completed && tokenGraph?.Children.Count > 5,
-                "Tray must open on Today with hourly values matching the daily totals.");
+            Require(TrendTokens.Text == Short(live.Totals.Tokens), "The native metric label does not match the collector.");
+            Require(live.Daily.Length == 1 && live.Activity.Hours.Sum(h => h.Tokens) == live.Totals.LocalTokens
+                && live.Activity.Hours.Sum(h => h.Completed) == live.Completed
+                && (live.TokenUsage.Scope == "account" ? DescendantText(Home).Contains(live.TokenUsage.Label) : tokenGraph?.Children.Count > 5),
+                "Tray must open on Today with the token source visible and local hours matching local activity.");
             Require(BrandMark.Source is BitmapImage { PixelWidth: > 0 }, "The new OpenToken logo did not load.");
             await RenderPreview(Path.ChangeExtension(reportPath, ".png"));
 
@@ -86,7 +87,25 @@ public sealed partial class MainWindow
             await Task.Delay(160);
             Require(tokenGraph?.Children.Count > 5 && keyFigures?.Children.Count == 3 && Home.Children.Count == 5,
                 "The compact chart, work summary and dashboard action must render.");
+            var reported = snapshot.Account!.Daily.Where(d => snapshot.Dates.Contains(d.Date)).Sum(d => d.Tokens);
+            Require(reported == snapshot.Totals.Tokens && reported != snapshot.Totals.LocalTokens
+                && snapshot.TokenUsage.RemoteDays == 7 && DescendantText(Home).Contains(Compact(reported))
+                && DescendantText(Home).Contains("Codex · All devices") && TrendTokens.Text == Compact(reported),
+                "Tray and trend must show the signed-in account total without adding local tokens.");
             await RenderPreview(Path.Combine(Path.GetDirectoryName(reportPath)!, "opentoken-overview-tray.png"));
+            var today = snapshot.Daily[^1];
+            data = snapshot with { Daily = [today], Dates = [today.Date!], Totals = snapshot.Totals with { Tokens = today.Tokens },
+                TokenUsage = snapshot.TokenUsage with { RemoteDays = 1 } };
+            RenderHome(data);
+            Require(tokenGraph is null && DescendantText(Home).Contains(Short(today.Tokens)),
+                "A remote day must not show a local hourly trace.");
+            data = snapshot with { Daily = snapshot.Daily.Select((day, i) => i % 2 == 0
+                ? day with { Tokens = null, TokenSource = "unavailable" } : day).ToArray() };
+            RenderHome(data);
+            await Task.Delay(150);
+            Require(tokenReadout?.Text.EndsWith("—") == true
+                && tokenGraph?.Children.OfType<Microsoft.UI.Xaml.Shapes.Polyline>().Any() == false,
+                "Missing dates should break the line and display a dash.");
             var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var shortLimit = new Allowance(300, at + 45 * 60000, 92, at);
             data = snapshot with { Account = snapshot.Account! with { Windows = [shortLimit, snapshot.Account!.Windows[0]] } };
@@ -156,7 +175,7 @@ public sealed partial class MainWindow
             ProjectBox.SelectedItem = filteredProject;
             for (var i = 0; i < 30 && !RefreshButton.IsEnabled; i++) await Task.Delay(100);
             Require(data is { } filtered && filtered.Totals.Tokens == firstProject.Tokens && data.Projects.Length == 1
-                && TrendTokens.Text == Compact(filtered.Totals.Tokens) && TrendTokensPerTask.Text == Compact(filtered.DailySummary.TokensPerTask!.Value),
+                && TrendTokens.Text == Short(filtered.Totals.Tokens) && TrendTokensPerTask.Text == Compact(filtered.DailySummary.TokensPerTask!.Value),
                 "The native project filter did not update the daily graph and the aggregate values together.");
             validationCollector = null;
             changingFilters = true;
@@ -213,6 +232,8 @@ public sealed partial class MainWindow
                 clickMessageOpensHidesAndReopens = true, area = new { x = position.X, y = position.Y, width = size.Width, height = size.Height },
                 aboveCompetingTopmostWindow = true, foregroundFocus = focusedOnOpen, focusDismissal = focusedOnOpen, outsideClickFallback = true,
                 compactSummary = true, desktopSummary = true, accountAndGithubPages = true, dualLimits = true, expiredLimitHidden = true,
+                updateReleaseFiltering = true, updateNotificationDeduplication = true, updateBanners = true,
+                accountTotalsVerified = true, missingDayGapsVerified = true,
                 todayHoursVerified = true, taskFilters = true, nativeProjectFilterVerified = true, productivityVerified = true, engineerFilterVerified = true,
                 accountLive = live.Account?.Live, lifetimeAvailable = live.Account?.Lifetime is not null, openQueue = live.Github.Current,
                 reviewPassed = true, brandLoaded = true, analyticsRendered = true, liveCollectorResponded = true,
@@ -250,8 +271,8 @@ public sealed partial class MainWindow
         await dashboard.RefreshAsync();
         await Task.Delay(200);
         Require(dashboard.data is not null && dashboard.tokenGraph?.Children.Count > 5
-            && dashboard.TrendTokens.Text == Compact(dashboard.data.Totals.Tokens)
-            && dashboard.tokenGraph.Height > tokenGraph?.Height && dashboard.tokenGraph.ActualWidth > 220,
+            && dashboard.TrendTokens.Text == Short(dashboard.data.Totals.Tokens)
+            && dashboard.tokenGraph.Height > (tokenGraph?.Height ?? 64) && dashboard.tokenGraph.ActualWidth > 220,
             "The desktop window did not render its larger live chart.");
         var output = Path.GetDirectoryName(reportPath)!;
         if (dashboard.data?.Settings.GithubLogin is { Length: > 0 } login)
@@ -287,7 +308,7 @@ public sealed partial class MainWindow
         dashboard.Navigate("overview");
         await Task.Delay(250);
         Require(dashboard.keyFigures?.Children.Count == 4 && dashboard.projectList?.Children.Count == 2
-            && dashboard.tokenGraph?.Children.Count > 5 && dashboard.tokenReadout?.Text.Contains(Compact(snapshot.Daily[^1].Tokens)) == true,
+            && dashboard.tokenGraph?.Children.Count > 5 && dashboard.tokenReadout?.Text.Contains(Short(snapshot.Daily[^1].Tokens)) == true,
             "Summary, daily usage and project ranking must be visible.");
         await dashboard.RenderPreview(Path.Combine(output, "opentoken-productivity.png"));
         dashboard.showCompletions = true;
@@ -387,6 +408,10 @@ public sealed partial class MainWindow
         dashboard.data = snapshot;
         dashboard.Render(snapshot);
         await dashboard.VerifyUsageAsync(snapshot, Path.Combine(output, "opentoken-usage.png"));
+        VerifyUpdateNotifications(dashboard, fixtureRoot);
+        await Task.Delay(150);
+        Require(dashboard.UpdateBanner.ActualHeight > 0 && dashboard.UpdateLabel.ActualWidth > 0, "The release link has no layout.");
+        await dashboard.RenderPreview(Path.Combine(output, "opentoken-update.png"));
 
         presenter.Minimize();
         Require(presenter.State == OverlappedPresenterState.Minimized, "The dashboard did not minimize.");
@@ -410,6 +435,45 @@ public sealed partial class MainWindow
         var reopened = app.OpenDashboard(verifying: true);
         Require(reopened is not null && !ReferenceEquals(dashboard, reopened) && IsWindowVisible(reopened.hwnd) && !IsWindowVisible(hwnd),
             "The dashboard did not reopen through the running app.");
+        Require(reopened!.UpdateBanner.Visibility == Visibility.Visible, "The reopened dashboard lost its release banner.");
+        app.PresentUpdate(null);
+        Require(UpdateBanner.Visibility == Visibility.Collapsed && reopened.UpdateBanner.Visibility == Visibility.Collapsed,
+            "A withdrawn release must no longer be offered.");
+    }
+
+    private void VerifyUpdateNotifications(MainWindow dashboard, string fixtureRoot)
+    {
+        var installed = new Version(0, 9, 0, 0);
+        var next = new Version(0, 10, 0);
+        static string Release(string tag = "v0.10.0", bool draft = false, bool prerelease = false, string state = "uploaded",
+            string name = "OpenToken-Setup-0.10.0-x64.exe", long size = 1024) =>
+            JsonSerializer.Serialize(new { tag_name = tag, draft, prerelease, html_url = "https://example.invalid/",
+                assets = new[] { new { name, state, size } } });
+        Require(ReleaseUpdates.FindUpdate(Release(), installed) == next, "The newer installer was missed.");
+        Require(ReleaseUpdates.FindUpdate(Release(), next) is null
+            && ReleaseUpdates.FindUpdate(Release(), new Version(1, 0, 0)) is null, "An equal or older version was offered.");
+        foreach (var json in new[] { "{}", Release("v0.10.0-rc.1"), Release("v0.010.0"), Release("v0.10.0.0"),
+            Release(draft: true), Release(prerelease: true), Release(state: "new"), Release(name: "other.exe"), Release(size: 0) })
+            Require(ReleaseUpdates.FindUpdate(json, installed) is null, "An invalid or incomplete release was offered.");
+
+        var directory = Path.Combine(fixtureRoot, "update-check");
+        var submissions = 0;
+        bool Accepted(Version version) { submissions++; return true; }
+        var checker = new ReleaseUpdates(directory);
+        checker.NotifyOnce(next, _ => false);
+        checker.NotifyOnce(next, Accepted);
+        checker.NotifyOnce(next, Accepted);
+        var restarted = new ReleaseUpdates(directory);
+        restarted.NotifyOnce(next, Accepted);
+        Require(submissions == 1, "Notification retry or deduplication failed.");
+        restarted.NotifyOnce(new Version(0, 10, 1), Accepted);
+        Require(submissions == 2, "The next release was suppressed.");
+
+        app.PresentUpdate(next);
+        var page = new Uri("https://github.com/Shudufhadzo/OpenToken/releases/tag/v0.10.0");
+        foreach (var window in new[] { this, dashboard })
+            Require(window.UpdateBanner.Visibility == Visibility.Visible && window.UpdateLabel.Text.Contains("0.10.0")
+                && window.UpdateBanner.Tag is Uri link && link == page, "Missing or unsafe release banner.");
     }
 
     private async Task VerifyUsageAsync(Dashboard snapshot, string path)
@@ -422,7 +486,8 @@ public sealed partial class MainWindow
         InsightTabs.SelectedItem = UsageTab;
         for (var i = 0; i < 40 && UsagePlot.Children.Count == 0; i++) await Task.Delay(25);
         Require(insight == "usage" && UsageCard.Visibility == Visibility.Visible && ResetFilters.Visibility == Visibility.Collapsed
-            && UsageLegend.Children.Count == 3, $"Daily token mix unavailable in {section}/{insight}.");
+            && UsageLegend.Children.Count == 3 && UsageSummary.Text == Short(snapshot.Totals.Tokens)
+            && UsageMix.Text.Contains(Compact(snapshot.Totals.LocalTokens)), $"Daily token mix unavailable in {section}/{insight}.");
         foreach (var (brush, expected) in new[] {
             (Mint, snapshot.Daily.Count(day => day.Input > day.Cached)),
             (Lilac, snapshot.Daily.Count(day => day.Cached > 0)),
